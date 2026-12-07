@@ -91,10 +91,12 @@
     return { themeName, bubbleName, inputStyle, dimming, wpEnabled, customWp, userAvatar, agentAvatar, glassBlur, avatarSize, avatarRadius, liveWp, livePauseBlur, liveAudio };
   }
 
-  function agyFetchJson(apiPath) {
+  function agyFetchJson(apiPath, opts = {}) {
     const base = window.__AGY_MEDIA_BASE__ || '';
+    const method = opts.method === 'POST' ? 'POST' : 'GET';
+    const headers = window.__AGY_DAEMON_TOKEN__ ? { 'X-Agy-Token': window.__AGY_DAEMON_TOKEN__ } : {};
     if (!IS_CODEX && base) {
-      return fetch(`${base}${apiPath}`).then(r => r.json());
+      return fetch(`${base}${apiPath}`, { method, headers }).then(r => r.json());
     }
     if (typeof window.agyBridgeCall === 'function') {
       return new Promise((resolve, reject) => {
@@ -116,10 +118,10 @@
           resolve: (v) => { clearTimeout(t); resolve(v); },
           reject: (e) => { clearTimeout(t); reject(e); }
         };
-        window.agyBridgeCall(JSON.stringify({ reqId, path: apiPath }));
+        window.agyBridgeCall(JSON.stringify({ reqId, path: apiPath, method }));
       });
     }
-    return base ? fetch(`${base}${apiPath}`).then(r => r.json()) : Promise.reject(new Error('No media base'));
+    return base ? fetch(`${base}${apiPath}`, { method, headers }).then(r => r.json()) : Promise.reject(new Error('No media base'));
   }
 
   function resolveCodexMediaUrl(id, relFile, cb, priority = false) {
@@ -2115,14 +2117,14 @@
       const killRestoreBtn = backdrop.querySelector('#agy-kill-restore-btn');
       if (killRestoreBtn) {
         killRestoreBtn.addEventListener('click', () => {
-          agyFetchJson(`/api/theme/kill?mode=session`).catch(() => {});
+          agyFetchJson(`/api/theme/kill?mode=session`, { method: 'POST' }).catch(() => {});
           removeCustomTheme();
         });
       }
       const killUninstallBtn = backdrop.querySelector('#agy-kill-uninstall-btn');
       if (killUninstallBtn) {
         killUninstallBtn.addEventListener('click', () => {
-          agyFetchJson(`/api/theme/kill?mode=uninstall`).catch(() => {});
+          agyFetchJson(`/api/theme/kill?mode=uninstall`, { method: 'POST' }).catch(() => {});
           removeCustomTheme();
         });
       }
@@ -3039,7 +3041,7 @@
       const openDirBtn = weInspector.querySelector('#agy-insp-open-dir');
       if (openDirBtn) {
         openDirBtn.addEventListener('click', () => {
-          agyFetchJson(`/api/we/open-folder?id=${encodeURIComponent(catalogItem.id)}`).catch(() => {});
+          agyFetchJson(`/api/we/open-folder?id=${encodeURIComponent(catalogItem.id)}`, { method: 'POST' }).catch(() => {});
           if (ctxMenu) ctxMenu.style.display = 'none';
         });
       }
