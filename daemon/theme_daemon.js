@@ -60,6 +60,9 @@ const MIME_TYPES = {
 };
 
 let mediaServer = null;
+let sidecarServer = null;
+let payloadWatcher = null;
+let scanTimer = null;
 let mediaPort = 0;
 
 function resolveWeWorkshopDir() {
@@ -520,8 +523,11 @@ function startMediaServer() {
                     if (found.pkgSlice.length <= 24 * 1024 * 1024) {
                         const fd = fs.openSync(pkgPath, 'r');
                         const buf = Buffer.alloc(found.pkgSlice.length);
-                        fs.readSync(fd, buf, 0, buf.length, found.pkgSlice.offset);
-                        fs.closeSync(fd);
+                        try {
+                            fs.readSync(fd, buf, 0, buf.length, found.pkgSlice.offset);
+                        } finally {
+                            fs.closeSync(fd);
+                        }
                         const mime = found.pkgSlice.mime || 'application/octet-stream';
                         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                         res.end(JSON.stringify({ ok: true, dataUrl: `data:${mime};base64,${buf.toString('base64')}` }));
@@ -540,9 +546,21 @@ function startMediaServer() {
                             end: found.pkgSlice.offset + found.pkgSlice.length - 1,
                         });
                         const writeStream = fs.createWriteStream(tmpSrc);
+                        const onStreamErr = () => {
+                            readStream.destroy();
+                            writeStream.destroy();
+                            try { fs.unlinkSync(tmpSrc); } catch (_) {}
+                            if (!res.headersSent) {
+                                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                                res.end(JSON.stringify({ ok: false }));
+                            }
+                        };
+                        readStream.on('error', onStreamErr);
+                        writeStream.on('error', onStreamErr);
                         readStream.pipe(writeStream);
                         writeStream.on('finish', () => {
                             transcodeToMp4(tmpSrc, cachedMp4, true).then((ok) => {
+                                if (res.headersSent) return;
                                 if (ok && fs.existsSync(cachedMp4)) {
                                     sendFileAsDataUrl(cachedMp4, 'video/mp4');
                                 } else {
@@ -550,10 +568,6 @@ function startMediaServer() {
                                     res.end(JSON.stringify({ ok: false }));
                                 }
                             });
-                        });
-                        writeStream.on('error', () => {
-                            res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-                            res.end(JSON.stringify({ ok: false }));
                         });
                         return;
                     }
@@ -832,15 +846,19 @@ function startMediaServer() {
     const sidecarPort = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '', 10);
     if (Number.isFinite(sidecarPort) && sidecarPort > 0) {
         try {
-            const scServer = http.createServer((_req, res) => {
+            sidecarServer = http.createServer((_req, res) => {
                 res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end('Antigravity Custom Theme Engine Active');
             });
-            scServer.listen(sidecarPort, '127.0.0.1', () => {
+            sidecarServer.listen(sidecarPort, '127.0.0.1', () => {
                 log(`Sidecar health port listening on http://127.0.0.1:${sidecarPort}`);
             });
-            scServer.on('error', () => {});
-        } catch (_) {}
+            sidecarServer.on('error', (err) => {
+                log(`Sidecar health port error (${sidecarPort}): ${err.message}`);
+            });
+        } catch (err) {
+            log(`Sidecar health server init error: ${err.message}`);
+        }
     }
 }
 
@@ -936,11 +954,14 @@ function readConfig(isCodex = false) {
 
 function saveConfig(next, isCodex = false) {
     const file = isCodex ? CODEX_CONFIG_FILE : CONFIG_FILE;
+    const tmpFile = `${file}.tmp.${process.pid}`;
     try {
         const merged = { ...readConfig(isCodex), ...next };
-        fs.writeFileSync(file, JSON.stringify(merged, null, 2), 'utf8');
+        fs.writeFileSync(tmpFile, JSON.stringify(merged, null, 2), 'utf8');
+        fs.renameSync(tmpFile, file);
         return merged;
     } catch (err) {
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
         log(`Failed saving ${path.basename(file)}: ${err.message}`);
         return null;
     }
@@ -1347,7 +1368,7 @@ function watchPayload() {
         if (!fs.existsSync(DIST_DIR)) {
             fs.mkdirSync(DIST_DIR, { recursive: true });
         }
-        fs.watch(DIST_DIR, (_eventType, filename) => {
+        payloadWatcher = fs.watch(DIST_DIR, (_eventType, filename) => {
             if (filename && filename !== 'theme_payload.js') return;
             clearTimeout(reloadTimer);
             reloadTimer = setTimeout(() => {
@@ -1376,10 +1397,27 @@ function closeAgyBgWindowSync() {
 
 function shutdown(signal) {
     log(`Shutting down on ${signal}.`);
+    if (scanTimer) {
+        clearTimeout(scanTimer);
+        scanTimer = null;
+    }
+    if (reloadTimer) {
+        clearTimeout(reloadTimer);
+        reloadTimer = null;
+    }
+    if (payloadWatcher) {
+        try { payloadWatcher.close(); } catch (_) {}
+        payloadWatcher = null;
+    }
     closeAgyBgWindowSync();
     if (mediaServer) {
         try {
             mediaServer.close();
+        } catch (_) {}
+    }
+    if (sidecarServer) {
+        try {
+            sidecarServer.close();
         } catch (_) {}
     }
     for (const s of sessions.values()) {
@@ -1401,10 +1439,18 @@ if (require.main === module) {
     log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
     startMediaServer();
     watchPayload();
-    setTimeout(() => {
-        scanPages();
-        setInterval(scanPages, 1500);
-    }, 120);
+    const runScanLoop = async () => {
+        try {
+            await scanPages();
+        } catch (err) {
+            log(`scanPages error: ${err.message}`);
+        }
+        const delay = (consecutivePortFailures > 0 && sessions.size === 0)
+            ? Math.min(6000, 1500 * Math.min(4, consecutivePortFailures))
+            : 1500;
+        scanTimer = setTimeout(runScanLoop, delay);
+    };
+    scanTimer = setTimeout(runScanLoop, 120);
 }
 
 module.exports = {

@@ -112,7 +112,7 @@ if (-not $NoStartup) {
             name = 'antigravity-custom-theme-plugin'
             description = 'Auto-starts and auto-stops the Antigravity Custom Theme & Live Wallpaper Engine daemon alongside Antigravity.'
         } | ConvertTo-Json -Depth 4
-        Set-Content -Path (Join-Path $PluginRoot 'plugin.json') -Value $PluginJson -Encoding UTF8
+        [System.IO.File]::WriteAllText((Join-Path $PluginRoot 'plugin.json'), $PluginJson, [System.Text.UTF8Encoding]::new($false))
 
         $SidecarJson = @{
             command = 'node'
@@ -126,7 +126,7 @@ if (-not $NoStartup) {
                 views = @()
             }
         } | ConvertTo-Json -Depth 5
-        Set-Content -Path (Join-Path $SidecarDir 'sidecar.json') -Value $SidecarJson -Encoding UTF8
+        [System.IO.File]::WriteAllText((Join-Path $SidecarDir 'sidecar.json'), $SidecarJson, [System.Text.UTF8Encoding]::new($false))
         Write-Host "[install-win] Registered native Antigravity sidecar: $(Join-Path $SidecarDir 'sidecar.json')"
 
         # Ensure Antigravity shortcuts include --remote-debugging-port=0 (required on Antigravity >= 2.33.0)
