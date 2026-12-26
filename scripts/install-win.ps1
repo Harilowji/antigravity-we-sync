@@ -89,7 +89,7 @@ Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$($RepoRoot.Replace('"', '""'))"
 WshShell.Run """$EscapedNode"" ""$EscapedDaemon""", 0, False
 "@
-Set-Content -Path $VbsPath -Value $VbsContent -Encoding ASCII
+Set-Content -Path $VbsPath -Value $VbsContent -Encoding Unicode
 
 if (-not $NoStartup) {
     $StartupDir = [Environment]::GetFolderPath('Startup')
@@ -188,7 +188,7 @@ Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$($env:USERPROFILE.Replace('"', '""'))"
 WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$($LaunchCodexPs1.Replace('"', '""'))""", 0, False
 "@
-            Set-Content -Path $LaunchCodexVbs -Value $LaunchVbsContent -Encoding ASCII
+            Set-Content -Path $LaunchCodexVbs -Value $LaunchVbsContent -Encoding Unicode
 
             $DesktopDir = [Environment]::GetFolderPath('Desktop')
             $CodexShortcuts = @(

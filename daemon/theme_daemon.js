@@ -18,6 +18,48 @@ const { inspectScenePkg, parseSceneManifestFromPkg } = require('./pkg_parser');
 const { isSafeSubPath, parseByteRange } = require('./range');
 
 const SESSION_TOKEN = crypto.randomBytes(16).toString('hex');
+const ALLOWED_ORIGIN_PATTERNS = [
+    /^https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i,
+    /^(app|vscode-file|vscode-webview|antigravity):\/\/[^\s]+$/i,
+];
+const VALID_SLOT_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function isAllowedOrigin(origin) {
+    if (origin === undefined || origin === null || origin === '') return true;
+    if (typeof origin !== 'string') return false;
+    const trimmed = origin.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'null') return false;
+    return ALLOWED_ORIGIN_PATTERNS.some((re) => re.test(trimmed));
+}
+
+function isValidSessionToken(headerValue, expected = SESSION_TOKEN) {
+    if (typeof headerValue !== 'string' || typeof expected !== 'string') return false;
+    const a = Buffer.from(headerValue, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+}
+
+function isValidSlotName(slot) {
+    if (slot === undefined || slot === null || slot === '') return true;
+    return typeof slot === 'string' && VALID_SLOT_RE.test(slot);
+}
+
+function resolvePythonExe() {
+    if (process.env.AGY_PYTHON && fs.existsSync(process.env.AGY_PYTHON)) {
+        return process.env.AGY_PYTHON;
+    }
+    const candidates = ['C:\\Python314\\python.exe', 'python', 'python3'];
+    return candidates.find((p) => p === 'python' || p === 'python3' || fs.existsSync(p)) || 'python';
+}
+
+function pipeMediaStream(res, filePath, opts) {
+    const stream = opts ? fs.createReadStream(filePath, opts) : fs.createReadStream(filePath);
+    res.on('close', () => stream.destroy());
+    res.on('error', () => stream.destroy());
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+}
 
 if (typeof globalThis.WebSocket !== 'function') {
     console.error('[theme-daemon] Node.js >= 22 with built-in WebSocket is required.');
@@ -216,7 +258,8 @@ function scanWallpaperEngineItems(forceRefresh = false) {
             if (rawType !== 'video' && rawType !== 'web' && rawType !== 'scene') continue;
 
             let previewFile = String(data.preview || '').replace(/\\/g, '/');
-            if (!previewFile || !fs.existsSync(path.resolve(itemDir, previewFile))) {
+            const resolvedPreview = previewFile ? path.resolve(itemDir, previewFile) : '';
+            if (!previewFile || !isSafeSubPath(itemDir, resolvedPreview) || !fs.existsSync(resolvedPreview)) {
                 const fallback = ['preview.gif', 'preview.jpg', 'preview.png', 'preview.webp'].find((f) =>
                     fs.existsSync(path.join(itemDir, f))
                 );
@@ -292,7 +335,7 @@ function scanWallpaperEngineItems(forceRefresh = false) {
                 const relFile = String(data.file || '').replace(/\\/g, '/');
                 if (!relFile) continue;
                 const fullFile = path.resolve(itemDir, relFile);
-                if (!fullFile.startsWith(itemDir) || !fs.existsSync(fullFile)) continue;
+                if (!isSafeSubPath(itemDir, fullFile) || !fs.existsSync(fullFile)) continue;
                 try {
                     mtimeMs = Math.max(mtimeMs, fs.statSync(fullFile).mtimeMs);
                 } catch (_) {}
@@ -374,22 +417,40 @@ function scanWallpaperEngineItems(forceRefresh = false) {
     return weCache;
 }
 
-function startMediaServer() {
-    if (mediaServer) return;
-    mediaServer = http.createServer((req, res) => {
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, X-Agy-Token');
+function createMediaRequestHandler() {
+    return (req, res) => {
+        const origin = req.headers.origin;
+        const originAllowed = isAllowedOrigin(origin);
+
+        res.setHeader('Vary', 'Origin');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        if (origin && originAllowed) {
+            res.setHeader('Access-Control-Allow-Origin', origin);
+            res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+            res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, X-Agy-Token');
+        }
 
         if (req.method === 'OPTIONS') {
-            res.writeHead(204);
+            res.writeHead(originAllowed ? 204 : 403);
             res.end();
             return;
         }
 
-        const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        let parsedUrl;
+        try {
+            parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Bad request URL' }));
+            return;
+        }
         const pathname = parsedUrl.pathname;
+
+        if (pathname.startsWith('/api/') && origin && !originAllowed) {
+            res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
+            return;
+        }
 
         if (pathname === '/api/we/list') {
             const force = parsedUrl.searchParams.get('refresh') === '1';
@@ -400,23 +461,28 @@ function startMediaServer() {
         }
 
         if (pathname === '/api/we/activate-scene') {
+            if (req.method !== 'POST' || !isValidSessionToken(req.headers['x-agy-token'])) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
+                return;
+            }
             const id = String(parsedUrl.searchParams.get('id') || '').trim();
             const props = String(parsedUrl.searchParams.get('props') || '').trim();
             const vol = parsedUrl.searchParams.get('volume');
             const slot = String(parsedUrl.searchParams.get('slot') || '').trim();
             const wsDir = resolveWeWorkshopDir();
-            if (!wsDir || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+            if (!wsDir || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !isValidSlotName(slot)) {
                 res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-                res.end(JSON.stringify({ ok: false, error: 'Invalid workshop dir or scene id' }));
+                res.end(JSON.stringify({ ok: false, error: 'Invalid workshop dir, scene id, or slot' }));
                 return;
             }
             const scriptPy = path.join(ROOT_DIR, 'scripts', 'activate_we_scene.py');
-            const pyCandidates = ['C:\\Python314\\python.exe', 'python', 'python3'];
-            const pyExe = pyCandidates.find((p) => p === 'python' || p === 'python3' || fs.existsSync(p)) || 'python';
+            const pyExe = resolvePythonExe();
             const args = id === 'close'
                 ? [scriptPy, wsDir, 'close', slot]
                 : [scriptPy, wsDir, id, props || '', vol !== null && vol !== '' ? String(Math.max(0, Math.min(100, Math.round(Number(vol) || 0)))) : '', slot || 'AGY_BG'];
             execFile(pyExe, args, { timeout: 25000, windowsHide: true }, (err, stdout, stderr) => {
+                if (res.headersSent) return;
                 if (err) {
                     res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
                     res.end(JSON.stringify({ ok: false, error: stderr || err.message }));
@@ -429,12 +495,17 @@ function startMediaServer() {
         }
 
         if (pathname === '/api/we/set-volume') {
+            if (req.method !== 'POST' || !isValidSessionToken(req.headers['x-agy-token'])) {
+                res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+                res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
+                return;
+            }
             const vol = Math.max(0, Math.min(100, Math.round(Number(parsedUrl.searchParams.get('volume') || 0) || 0)));
             const wsDir = resolveWeWorkshopDir() || ROOT_DIR;
             const scriptPy = path.join(ROOT_DIR, 'scripts', 'activate_we_scene.py');
-            const pyCandidates = ['C:\\Python314\\python.exe', 'python', 'python3'];
-            const pyExe = pyCandidates.find((p) => p === 'python' || p === 'python3' || fs.existsSync(p)) || 'python';
+            const pyExe = resolvePythonExe();
             execFile(pyExe, [scriptPy, wsDir, 'volume', String(vol)], { timeout: 5000, windowsHide: true }, (err, stdout) => {
+                if (res.headersSent) return;
                 if (err) {
                     res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
                     res.end(JSON.stringify({ ok: false, error: err.message }));
@@ -561,10 +632,22 @@ function startMediaServer() {
                         writeStream.on('finish', () => {
                             transcodeToMp4(tmpSrc, cachedMp4, true).then((ok) => {
                                 if (res.headersSent) return;
-                                if (ok && fs.existsSync(cachedMp4)) {
-                                    sendFileAsDataUrl(cachedMp4, 'video/mp4');
-                                } else {
-                                    res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                                try {
+                                    if (ok && fs.existsSync(cachedMp4)) {
+                                        sendFileAsDataUrl(cachedMp4, 'video/mp4');
+                                    } else {
+                                        res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                                        res.end(JSON.stringify({ ok: false }));
+                                    }
+                                } catch (_) {
+                                    if (!res.headersSent) {
+                                        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                                        res.end(JSON.stringify({ ok: false }));
+                                    }
+                                }
+                            }).catch(() => {
+                                if (!res.headersSent) {
+                                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
                                     res.end(JSON.stringify({ ok: false }));
                                 }
                             });
@@ -592,11 +675,24 @@ function startMediaServer() {
                             return;
                         }
                         transcodeToMp4(fullPath, cachedMp4, false).then((ok) => {
-                            if (ok && fs.existsSync(cachedMp4)) {
-                                sendFileAsDataUrl(cachedMp4, 'video/mp4');
-                            } else {
-                                res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
-                                res.end(JSON.stringify({ ok: false, error: 'Too large' }));
+                            if (res.headersSent) return;
+                            try {
+                                if (ok && fs.existsSync(cachedMp4)) {
+                                    sendFileAsDataUrl(cachedMp4, 'video/mp4');
+                                } else {
+                                    res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+                                    res.end(JSON.stringify({ ok: false, error: 'Too large' }));
+                                }
+                            } catch (_) {
+                                if (!res.headersSent) {
+                                    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                                    res.end(JSON.stringify({ ok: false }));
+                                }
+                            }
+                        }).catch(() => {
+                            if (!res.headersSent) {
+                                res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+                                res.end(JSON.stringify({ ok: false }));
                             }
                         });
                         return;
@@ -616,7 +712,7 @@ function startMediaServer() {
         }
 
         if (pathname === '/api/we/open-folder') {
-            if (req.method !== 'POST' || req.headers['x-agy-token'] !== SESSION_TOKEN) {
+            if (req.method !== 'POST' || !isValidSessionToken(req.headers['x-agy-token'])) {
                 res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
                 return;
@@ -657,7 +753,7 @@ function startMediaServer() {
         }
 
         if (pathname === '/api/theme/kill') {
-            if (req.method !== 'POST' || req.headers['x-agy-token'] !== SESSION_TOKEN) {
+            if (req.method !== 'POST' || !isValidSessionToken(req.headers['x-agy-token'])) {
                 res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
                 return;
@@ -738,10 +834,7 @@ function startMediaServer() {
                         res.end();
                         return;
                     }
-                    const stream = fs.createReadStream(pkgPath, { start: sliceOffset + start, end: sliceOffset + end });
-                    res.on('close', () => stream.destroy());
-                    stream.on('error', () => res.destroy());
-                    stream.pipe(res);
+                    pipeMediaStream(res, pkgPath, { start: sliceOffset + start, end: sliceOffset + end });
                     return;
                 }
                 res.writeHead(200, {
@@ -754,10 +847,7 @@ function startMediaServer() {
                     res.end();
                     return;
                 }
-                const stream = fs.createReadStream(pkgPath, { start: sliceOffset, end: sliceOffset + total - 1 });
-                res.on('close', () => stream.destroy());
-                stream.on('error', () => res.destroy());
-                stream.pipe(res);
+                pipeMediaStream(res, pkgPath, { start: sliceOffset, end: sliceOffset + total - 1 });
                 return;
             }
 
@@ -806,10 +896,7 @@ function startMediaServer() {
                     res.end();
                     return;
                 }
-                const stream = fs.createReadStream(fullPath, { start, end });
-                res.on('close', () => stream.destroy());
-                stream.on('error', () => res.destroy());
-                stream.pipe(res);
+                pipeMediaStream(res, fullPath, { start, end });
                 return;
             }
 
@@ -823,16 +910,18 @@ function startMediaServer() {
                 res.end();
                 return;
             }
-            const stream = fs.createReadStream(fullPath);
-            res.on('close', () => stream.destroy());
-            stream.on('error', () => res.destroy());
-            stream.pipe(res);
+            pipeMediaStream(res, fullPath);
             return;
         }
 
         res.writeHead(404);
         res.end('Not found');
-    });
+    };
+}
+
+function startMediaServer() {
+    if (mediaServer) return;
+    mediaServer = http.createServer(createMediaRequestHandler());
 
     mediaServer.listen(0, '127.0.0.1', () => {
         const addr = mediaServer.address();
@@ -986,16 +1075,20 @@ function buildInjectedSource(isCodex = false) {
 
 function getPortInfo() {
     const portFile = resolvePortFile();
-    if (!fs.existsSync(portFile)) return null;
-    const lines = fs
-        .readFileSync(portFile, 'utf8')
-        .trim()
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-    const port = parseInt(lines[0], 10);
-    if (!Number.isFinite(port) || port <= 0) return null;
-    return { port, token: lines[1] || '' };
+    try {
+        if (!fs.existsSync(portFile)) return null;
+        const lines = fs
+            .readFileSync(portFile, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const port = parseInt(lines[0], 10);
+        if (!Number.isFinite(port) || port <= 0) return null;
+        return { port, token: lines[1] || '' };
+    } catch (_) {
+        return null;
+    }
 }
 
 function fetchJson(url) {
@@ -1127,6 +1220,7 @@ function createSession(target) {
                         port: mediaPort,
                         path: reqPath,
                         method,
+                        timeout: 40000,
                         headers: { 'X-Agy-Token': SESSION_TOKEN },
                     }, (r) => {
                         let body = '';
@@ -1137,6 +1231,9 @@ function createSession(target) {
                                 awaitPromise: false,
                             }).catch(() => {});
                         });
+                    });
+                    bridgeReq.on('timeout', () => {
+                        bridgeReq.destroy(new Error('Bridge request timeout'));
                     });
                     bridgeReq.on('error', (err) => {
                         send('Runtime.evaluate', {
@@ -1389,8 +1486,7 @@ function closeAgyBgWindowSync() {
         if (!wsDir) return;
         const scriptPy = path.join(ROOT_DIR, 'scripts', 'activate_we_scene.py');
         if (!fs.existsSync(scriptPy)) return;
-        const pyCandidates = ['C:\\Python314\\python.exe', 'python', 'python3'];
-        const pyExe = pyCandidates.find((p) => p === 'python' || p === 'python3' || fs.existsSync(p)) || 'python';
+        const pyExe = resolvePythonExe();
         execFileSync(pyExe, [scriptPy, wsDir, 'close'], { timeout: 2500, windowsHide: true });
     } catch (_) {}
 }
@@ -1413,11 +1509,13 @@ function shutdown(signal) {
     if (mediaServer) {
         try {
             mediaServer.close();
+            if (typeof mediaServer.closeAllConnections === 'function') mediaServer.closeAllConnections();
         } catch (_) {}
     }
     if (sidecarServer) {
         try {
             sidecarServer.close();
+            if (typeof sidecarServer.closeAllConnections === 'function') sidecarServer.closeAllConnections();
         } catch (_) {}
     }
     for (const s of sessions.values()) {
@@ -1458,4 +1556,9 @@ module.exports = {
     parseSceneManifestFromPkg,
     isSafeSubPath,
     parseByteRange,
+    isAllowedOrigin,
+    isValidSessionToken,
+    isValidSlotName,
+    createMediaRequestHandler,
+    SESSION_TOKEN,
 };

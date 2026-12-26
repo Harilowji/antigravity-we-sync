@@ -197,8 +197,9 @@
       const cached = window.__AGY_CODEX_MEDIA_CACHE__[`${id}|${relFile}`];
       if (cached) return cached;
     }
-    const encoded = String(relFile).split('/').map(seg => encodeURIComponent(seg)).join('/');
-    return `${base}/we/${encodeURIComponent(id)}/${encoded}`;
+    const encodeSeg = (seg) => encodeURIComponent(seg).replace(/[()'"]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
+    const encoded = String(relFile).split('/').map(encodeSeg).join('/');
+    return `${base}/we/${encodeSeg(id)}/${encoded}`;
   }
 
   function stopVideoElement(vid) {
@@ -585,7 +586,7 @@
       if (existing) {
         stopVideoElement(existing.querySelector('video'));
         existing.remove();
-        agyFetchJson(`/api/we/activate-scene?id=close`).catch(() => {});
+        agyFetchJson(`/api/we/activate-scene?id=close`, { method: 'POST' }).catch(() => {});
       }
       return false;
     }
@@ -665,7 +666,7 @@
             ? `&props=${encodeURIComponent(customValsJson)}`
             : '';
           const volParam = `&volume=${Math.max(0, Math.min(100, Math.round(Number.isFinite(effVol) ? effVol : 0)))}`;
-          agyFetchJson(`/api/we/activate-scene?id=${encodeURIComponent(live.id)}${propsParam}${volParam}&slot=${nextSlot}&_t=${Date.now()}`)
+          agyFetchJson(`/api/we/activate-scene?id=${encodeURIComponent(live.id)}${propsParam}${volParam}&slot=${nextSlot}&_t=${Date.now()}`, { method: 'POST' })
             .then(async (data) => {
               const curLayer = document.getElementById('agy-live-wp-layer');
               if (!curLayer || curLayer.dataset.mediaKey !== reqKey) return;
@@ -721,7 +722,7 @@
                         el.remove();
                       });
                       if (prevSlot && prevSlot !== nextSlot) {
-                        agyFetchJson(`/api/we/activate-scene?id=close&slot=${prevSlot}`).catch(() => {});
+                        agyFetchJson(`/api/we/activate-scene?id=close&slot=${prevSlot}`, { method: 'POST' }).catch(() => {});
                       }
                     }, 260);
                   };
@@ -973,7 +974,7 @@
         window.__AGY_LAST_WE_VOL__ = targetVol;
         if (window.__AGY_VOL_TIMER__) clearTimeout(window.__AGY_VOL_TIMER__);
         window.__AGY_VOL_TIMER__ = setTimeout(() => {
-          agyFetchJson(`/api/we/set-volume?volume=${targetVol}`).catch(() => {});
+          agyFetchJson(`/api/we/set-volume?volume=${targetVol}`, { method: 'POST' }).catch(() => {});
         }, 50);
       }
     }
@@ -3346,7 +3347,7 @@
         }
         return `
           <div class="agy-we-card" data-we-id="${escapeHtml(it.id)}" style="border-radius: 11px; border: ${isSel ? '2px solid #fbbf24' : '1px solid rgba(255, 255, 255, 0.12)'}; background: rgba(14, 12, 12, 0.88); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; box-shadow: ${isSel ? '0 0 16px rgba(251, 191, 36, 0.35)' : '0 4px 12px rgba(0,0,0,0.35)'}; transition: transform 0.14s ease, border-color 0.15s ease;">
-            <div class="agy-we-card-thumb" data-we-id="${escapeHtml(it.id)}" data-we-prev="${escapeHtml(it.previewFile || '')}" style="height: 124px; width: 100%; position: relative; background: #141418 ${prevUrl ? `url('${prevUrl}') center/cover no-repeat` : ''};">
+            <div class="agy-we-card-thumb" data-we-id="${escapeHtml(it.id)}" data-we-prev="${escapeHtml(it.previewFile || '')}" style="height: 124px; width: 100%; position: relative; background: #141418 ${prevUrl ? `url('${escapeHtml(prevUrl)}') center/cover no-repeat` : ''};">
               <div style="position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.05) 0%, rgba(10,10,14,0.78) 100%);"></div>
               <span style="position: absolute; top: 7px; left: 7px; font-size: 10px; font-weight: 700; letter-spacing: 0.3px; padding: 2px 7px; border-radius: 9999px; background: ${badgeBg}; color: ${badgeColor}; border: 1px solid rgba(255,255,255,0.16); backdrop-filter: none;">${badgeText}</span>
               <div class="agy-we-check-slot" style="position: absolute; top: 7px; right: 7px;">${isSel ? CHECK_SVG : ''}</div>

@@ -45,7 +45,7 @@ function resolvePortFile() {
 
 function fetchJson(url) {
     return new Promise((resolve, reject) => {
-        http.get(url, { timeout: 2500 }, (res) => {
+        const req = http.get(url, { timeout: 2500 }, (res) => {
             let body = '';
             res.on('data', (c) => {
                 body += c;
@@ -57,7 +57,9 @@ function fetchJson(url) {
                     reject(err);
                 }
             });
-        }).on('error', reject);
+        });
+        req.on('timeout', () => req.destroy(new Error('HTTP timeout')));
+        req.on('error', reject);
     });
 }
 

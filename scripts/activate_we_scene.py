@@ -11,10 +11,29 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import re
 import sys
 import time
 from pathlib import Path
+
+VALID_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+VALID_SLOT_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(content, encoding=encoding)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
 
 kernel32 = ctypes.windll.kernel32
 user32 = ctypes.windll.user32
@@ -126,7 +145,7 @@ def ensure_unpaused_when_maximized(we_dir: Path) -> None:
         updated = re.sub(r'"playbackmaximized"\s*:\s*"pause"', '"playbackmaximized" : "run"', text)
         updated = re.sub(r'"playbackfullscreen"\s*:\s*"stop"', '"playbackfullscreen" : "run"', updated)
         if updated != text:
-            cfg_path.write_text(updated, encoding="utf-8")
+            atomic_write_text(cfg_path, updated, encoding="utf-8")
     except Exception:
         pass
 
@@ -284,23 +303,29 @@ def set_we_audio_volume(volume_pct: int) -> bool:
             ]
 
         comtypes.CoInitialize()
-        enum = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, CLSCTX_ALL)
-        dev = enum.GetDefaultAudioEndpoint(0, 1)
-        mgr_ptr = dev.Activate(ctypes.byref(IID_IAudioSessionManager2), CLSCTX_ALL, None)
-        mgr = ctypes.cast(mgr_ptr, POINTER(IAudioSessionManager2))
-        sess_enum = mgr.GetSessionEnumerator()
-        cnt = sess_enum.GetCount()
-        updated = False
-        for i in range(cnt):
-            ctl = sess_enum.GetSession(i)
-            ctl2 = ctl.QueryInterface(IAudioSessionControl2)
-            pid = int(ctl2.GetProcessId())
-            if pid in target_pids:
-                sav = ctl.QueryInterface(ISimpleAudioVolume)
-                sav.SetMasterVolume(vol_norm, None)
-                sav.SetMute(1 if volume_pct <= 0 else 0, None)
-                updated = True
-        return updated
+        try:
+            enum = comtypes.CoCreateInstance(CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, CLSCTX_ALL)
+            dev = enum.GetDefaultAudioEndpoint(0, 1)
+            mgr_ptr = dev.Activate(ctypes.byref(IID_IAudioSessionManager2), CLSCTX_ALL, None)
+            mgr = ctypes.cast(mgr_ptr, POINTER(IAudioSessionManager2))
+            sess_enum = mgr.GetSessionEnumerator()
+            cnt = sess_enum.GetCount()
+            updated = False
+            for i in range(cnt):
+                ctl = sess_enum.GetSession(i)
+                ctl2 = ctl.QueryInterface(IAudioSessionControl2)
+                pid = int(ctl2.GetProcessId())
+                if pid in target_pids:
+                    sav = ctl.QueryInterface(ISimpleAudioVolume)
+                    sav.SetMasterVolume(vol_norm, None)
+                    sav.SetMute(1 if volume_pct <= 0 else 0, None)
+                    updated = True
+            return updated
+        finally:
+            try:
+                comtypes.CoUninitialize()
+            except Exception:
+                pass
     except Exception:
         return False
 
@@ -356,7 +381,7 @@ def apply_properties_to_project_json(item_dir: Path, props_json: str) -> bool:
         new_text = json.dumps(pj, ensure_ascii=False, indent="\t")
         old_text = pj_path.read_text(encoding="utf-8-sig")
         if new_text != old_text:
-            pj_path.write_text(new_text, encoding="utf-8")
+            atomic_write_text(pj_path, new_text, encoding="utf-8")
             return True
     except Exception:
         pass
@@ -386,8 +411,20 @@ def main() -> None:
     attach_default_desktop()
 
     if action == "close":
-        close_agy_bg_window(props_json)
-        print(json.dumps({"ok": True, "closed": True, "slot": props_json or "all"}))
+        close_slot = props_json
+        if close_slot and not VALID_SLOT_RE.match(close_slot):
+            print(json.dumps({"ok": False, "error": "Invalid slot name"}))
+            return
+        close_agy_bg_window(close_slot)
+        print(json.dumps({"ok": True, "closed": True, "slot": close_slot or "all"}))
+        return
+
+    if not VALID_ID_RE.match(action):
+        print(json.dumps({"ok": False, "error": "Invalid scene id"}))
+        return
+
+    if not VALID_SLOT_RE.match(slot):
+        print(json.dumps({"ok": False, "error": "Invalid slot name"}))
         return
 
     we_dir = ws_dir.parent.parent.parent / "common" / "wallpaper_engine"
@@ -400,7 +437,13 @@ def main() -> None:
 
     ensure_unpaused_when_maximized(we_dir)
 
-    item_dir = ws_dir / action
+    item_dir = (ws_dir / action).resolve()
+    try:
+        item_dir.relative_to(ws_dir)
+    except ValueError:
+        print(json.dumps({"ok": False, "error": "Scene path escapes workshop directory"}))
+        return
+
     project_json = item_dir / "project.json"
     if not project_json.is_file():
         print(json.dumps({"ok": False, "error": f"project.json not found: {project_json}"}))
@@ -415,7 +458,7 @@ def main() -> None:
             if is_we_running():
                 break
 
-    slot_state_file = Path(sys.executable).parent / ".agy_slot_state.json" if False else (Path.home() / ".gemini" / "config" / "skills" / "antigravity-custom-theme" / ".agy_slot_state.json")
+    slot_state_file = Path.home() / ".gemini" / "config" / "skills" / "antigravity-custom-theme" / ".agy_slot_state.json"
     slot_state: dict[str, str] = {}
     try:
         if slot_state_file.is_file():
@@ -475,7 +518,7 @@ def main() -> None:
     cloak_agy_bg_window(hwnd)
     try:
         slot_state[slot] = action
-        slot_state_file.write_text(json.dumps(slot_state), encoding="utf-8")
+        atomic_write_text(slot_state_file, json.dumps(slot_state), encoding="utf-8")
     except Exception:
         pass
     try:

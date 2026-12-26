@@ -83,7 +83,8 @@ function inspectScenePkg(pkgPath) {
                 const mProj = sjStr.match(/"orthogonalprojection"\s*:\s*\{[^}]*"height"\s*:\s*(\d+)[^}]*"width"\s*:\s*(\d+)/)
                     || sjStr.match(/"orthogonalprojection"\s*:\s*\{[^}]*"width"\s*:\s*(\d+)[^}]*"height"\s*:\s*(\d+)/);
                 if (mProj) {
-                    const isHeightFirst = sjStr.indexOf('"height"') < sjStr.indexOf('"width"');
+                    const matchedBlock = mProj[0];
+                    const isHeightFirst = matchedBlock.indexOf('"height"') < matchedBlock.indexOf('"width"');
                     const h = Number(isHeightFirst ? mProj[1] : mProj[2]);
                     const w = Number(isHeightFirst ? mProj[2] : mProj[1]);
                     if (w >= 640 && h >= 480) sceneDims = { width: w, height: h };
@@ -183,10 +184,12 @@ function parseSceneManifestFromPkg(pkgPath, fallbackTitle = '') {
         const dataBase = pos;
         const sjEntry = entries.find((e) => e.name === 'scene.json');
         if (!sjEntry || sjEntry.sz <= 0 || sjEntry.sz > 5 * 1024 * 1024) return manifest;
+        if (dataBase + sjEntry.ofs < 0 || dataBase + sjEntry.ofs + sjEntry.sz > stat.size) return manifest;
 
         const sjBuf = Buffer.alloc(sjEntry.sz);
-        fs.readSync(fd, sjBuf, 0, sjEntry.sz, dataBase + sjEntry.ofs);
-        const sj = JSON.parse(sjBuf.toString('utf8').replace(/^\uFEFF/, ''));
+        const bytesRead = fs.readSync(fd, sjBuf, 0, sjEntry.sz, dataBase + sjEntry.ofs);
+        if (bytesRead <= 0) return manifest;
+        const sj = JSON.parse(sjBuf.toString('utf8', 0, bytesRead).replace(/^\uFEFF/, ''));
 
         let windHits = 0;
         let waterHits = 0;

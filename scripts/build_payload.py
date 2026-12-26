@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import mimetypes
+import os
 import sys
 import urllib.parse
 from pathlib import Path
@@ -128,7 +129,17 @@ def build_payload(themes_path: Path, engine_path: Path, out_path: Path, max_dim:
     compiled = engine_src.replace(PLACEHOLDER, themes_json, 1)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(compiled, encoding="utf-8")
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_text(compiled, encoding="utf-8")
+        os.replace(tmp_path, out_path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except Exception:
+            pass
+        raise
 
     size_kb = out_path.stat().st_size / 1024.0
     print(
