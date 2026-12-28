@@ -12,8 +12,11 @@ const { isSafeSubPath, parseByteRange } = require('../daemon/range.js');
 const { inspectScenePkg, parseSceneManifestFromPkg } = require('../daemon/pkg_parser.js');
 const {
   isAllowedOrigin,
+  isCrossSiteBrowserRequest,
   isValidSessionToken,
   isValidSlotName,
+  parseMediaPort,
+  loadThemesSummary,
   createMediaRequestHandler,
   SESSION_TOKEN,
 } = require('../daemon/theme_daemon.js');
@@ -200,11 +203,85 @@ test('media HTTP handler enforces Origin allowlist, POST+token on mutating endpo
       { 'X-Agy-Token': SESSION_TOKEN }
     );
     assert.equal(badSlot.statusCode, 400);
+
+    // 5. Unsupported method returns 405, cross-site Sec-Fetch-Site is blocked, nosniff is set
+    const delRes = await httpRequest(port, 'DELETE', '/api/we/list');
+    assert.equal(delRes.statusCode, 405);
+    assert.equal(delRes.headers['x-content-type-options'], 'nosniff');
+
+    const crossSiteRes = await httpRequest(port, 'GET', '/api/we/list', { 'Sec-Fetch-Site': 'cross-site' });
+    assert.equal(crossSiteRes.statusCode, 403);
+
+    // 6. Preview dashboard (/), /api/health, /api/themes, /favicon.ico
+    const rootRes = await httpRequest(port, 'GET', '/');
+    assert.equal(rootRes.statusCode, 200);
+    assert.ok(rootRes.body.includes('Antigravity WE-Sync Inspector'));
+
+    const favRes = await httpRequest(port, 'GET', '/favicon.ico');
+    assert.equal(favRes.statusCode, 204);
+
+    const healthRes = await httpRequest(port, 'GET', '/api/health');
+    assert.equal(healthRes.statusCode, 200);
+    assert.equal(JSON.parse(healthRes.body).ok, true);
+
+    const themesRes = await httpRequest(port, 'GET', '/api/themes');
+    assert.equal(themesRes.statusCode, 200);
+    const themesJson = JSON.parse(themesRes.body);
+    assert.equal(themesJson.ok, true);
+    assert.ok(themesJson.themes.length >= 2);
+
+    // 7. Isolated AGY_WE_WORKSHOP_DIR catalog scan + /we/ static & Range 206 serving
+    const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_ws_mock_'));
+    const prevWs = process.env.AGY_WE_WORKSHOP_DIR;
+    try {
+      const itemDir = path.join(tmpWs, '999001');
+      fs.mkdirSync(itemDir, { recursive: true });
+      fs.writeFileSync(path.join(itemDir, 'project.json'), JSON.stringify({
+        title: 'Mock Cosmic Scene',
+        type: 'scene',
+        preview: 'preview.png',
+        tags: ['Anime'],
+      }));
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 1, 2, 3, 4, 5, 6, 7]);
+      fs.writeFileSync(path.join(itemDir, 'preview.png'), pngBytes);
+      process.env.AGY_WE_WORKSHOP_DIR = tmpWs;
+
+      const listRes = await httpRequest(port, 'GET', '/api/we/list?refresh=1');
+      assert.equal(listRes.statusCode, 200);
+      const catalog = JSON.parse(listRes.body);
+      assert.equal(catalog.items.length, 1);
+      assert.equal(catalog.items[0].title, 'Mock Cosmic Scene');
+
+      const rangeRes = await httpRequest(port, 'GET', '/we/999001/preview.png', { Range: 'bytes=0-7' });
+      assert.equal(rangeRes.statusCode, 206);
+      assert.equal(rangeRes.headers['content-range'], `bytes 0-7/${pngBytes.length}`);
+    } finally {
+      if (prevWs === undefined) delete process.env.AGY_WE_WORKSHOP_DIR;
+      else process.env.AGY_WE_WORKSHOP_DIR = prevWs;
+      fs.rmSync(tmpWs, { recursive: true, force: true });
+    }
   } finally {
     await new Promise((resolve) => {
       srv.close(resolve);
       if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections();
     });
+  }
+});
+
+test('parseMediaPort, isCrossSiteBrowserRequest, and themes.json schema integrity', () => {
+  assert.equal(parseMediaPort('19222', 0), 19222);
+  assert.equal(parseMediaPort('99999', 0), 0);
+  assert.equal(parseMediaPort('bad', 8080), 8080);
+
+  assert.equal(isCrossSiteBrowserRequest({ 'sec-fetch-site': 'cross-site' }), true);
+  assert.equal(isCrossSiteBrowserRequest({ 'sec-fetch-site': 'same-origin' }), false);
+  assert.equal(isCrossSiteBrowserRequest({ origin: 'http://127.0.0.1:9222', 'sec-fetch-site': 'cross-site' }), false);
+
+  const themes = loadThemesSummary();
+  assert.ok(themes.length >= 2);
+  for (const t of themes) {
+    assert.ok(t.name.length > 0);
+    assert.match(t.primary, /^#[0-9a-f]{6}$/i);
   }
 });
 

@@ -16,8 +16,10 @@ const { execFile, execFileSync } = require('child_process');
 
 const { inspectScenePkg, parseSceneManifestFromPkg } = require('./pkg_parser');
 const { isSafeSubPath, parseByteRange } = require('./range');
+const { renderPreviewHtml } = require('./preview_ui');
 
 const SESSION_TOKEN = crypto.randomBytes(16).toString('hex');
+const DAEMON_START_MS = Date.now();
 const ALLOWED_ORIGIN_PATTERNS = [
     /^https?:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i,
     /^(app|vscode-file|vscode-webview|antigravity):\/\/[^\s]+$/i,
@@ -30,6 +32,49 @@ function isAllowedOrigin(origin) {
     const trimmed = origin.trim();
     if (!trimmed || trimmed.toLowerCase() === 'null') return false;
     return ALLOWED_ORIGIN_PATTERNS.some((re) => re.test(trimmed));
+}
+
+function isCrossSiteBrowserRequest(headers) {
+    if (!headers || typeof headers !== 'object') return false;
+    const origin = headers.origin;
+    if (origin && !isAllowedOrigin(origin)) return true;
+    const secFetchSite = typeof headers['sec-fetch-site'] === 'string'
+        ? headers['sec-fetch-site'].trim().toLowerCase()
+        : '';
+    if (secFetchSite === 'cross-site' && (!origin || !isAllowedOrigin(origin))) {
+        return true;
+    }
+    return false;
+}
+
+function parseMediaPort(raw, fallback = 0) {
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 0 || n > 65535) return fallback;
+    return n;
+}
+
+function isPreviewOnlyMode() {
+    const raw = String(process.env.AGY_PREVIEW_ONLY || '').trim().toLowerCase();
+    return raw === '1' || raw === 'true' || process.argv.includes('--preview-only');
+}
+
+function loadThemesSummary(themesFile = path.join(ROOT_DIR, 'themes', 'themes.json')) {
+    try {
+        if (!fs.existsSync(themesFile)) return [];
+        const raw = JSON.parse(fs.readFileSync(themesFile, 'utf8'));
+        if (!raw || typeof raw !== 'object') return [];
+        return Object.entries(raw).map(([name, cfg]) => ({
+            name,
+            concept: typeof cfg?.concept === 'string' ? cfg.concept : '',
+            primary: typeof cfg?.primary === 'string' ? cfg.primary : '',
+            secondary: typeof cfg?.secondary === 'string' ? cfg.secondary : '',
+            hasWallpaper: Boolean(cfg?.wallpaper),
+            unifiedGlass: Boolean(cfg?.unifiedGlass),
+        }));
+    } catch (_) {
+        return [];
+    }
 }
 
 function isValidSessionToken(headerValue, expected = SESSION_TOKEN) {
@@ -422,6 +467,7 @@ function createMediaRequestHandler() {
         const origin = req.headers.origin;
         const originAllowed = isAllowedOrigin(origin);
 
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Vary', 'Origin');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         if (origin && originAllowed) {
@@ -436,6 +482,15 @@ function createMediaRequestHandler() {
             return;
         }
 
+        if (!['GET', 'POST', 'HEAD'].includes(req.method)) {
+            res.writeHead(405, {
+                Allow: 'GET, POST, HEAD, OPTIONS',
+                'Content-Type': 'application/json; charset=utf-8',
+            });
+            res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }));
+            return;
+        }
+
         let parsedUrl;
         try {
             parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -446,9 +501,64 @@ function createMediaRequestHandler() {
         }
         const pathname = parsedUrl.pathname;
 
-        if (pathname.startsWith('/api/') && origin && !originAllowed) {
+        if (pathname === '/favicon.ico') {
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+
+        if ((pathname === '/' || pathname === '/index.html' || pathname.startsWith('/api/')) && isCrossSiteBrowserRequest(req.headers)) {
             res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
+            return;
+        }
+
+        if (pathname === '/' || pathname === '/index.html') {
+            res.writeHead(200, {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Cache-Control': 'no-store',
+            });
+            if (req.method === 'HEAD') {
+                res.end();
+                return;
+            }
+            res.end(renderPreviewHtml());
+            return;
+        }
+
+        if (pathname === '/api/health') {
+            const wsDir = resolveWeWorkshopDir();
+            res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+            });
+            if (req.method === 'HEAD') {
+                res.end();
+                return;
+            }
+            res.end(JSON.stringify({
+                ok: true,
+                previewOnly: isPreviewOnlyMode(),
+                port: mediaPort || (mediaServer && mediaServer.address && mediaServer.address()?.port) || 0,
+                uptimeSec: Math.floor((Date.now() - DAEMON_START_MS) / 1000),
+                workshopDetected: Boolean(wsDir),
+                payloadBuilt: fs.existsSync(PAYLOAD_PATH),
+                attachedSessions: sessions.size,
+            }, null, 2));
+            return;
+        }
+
+        if (pathname === '/api/themes') {
+            const themes = loadThemesSummary();
+            res.writeHead(200, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Cache-Control': 'no-store',
+            });
+            if (req.method === 'HEAD') {
+                res.end();
+                return;
+            }
+            res.end(JSON.stringify({ ok: true, themes }, null, 2));
             return;
         }
 
@@ -526,7 +636,7 @@ function createMediaRequestHandler() {
                 res.end(JSON.stringify({ ok: false }));
                 return;
             }
-            const cacheDir = path.join(ROOT_DIR, '.codex_media_cache');
+            const cacheDir = (process.env.AGY_MEDIA_CACHE_DIR || '').trim() || path.join(ROOT_DIR, '.codex_media_cache');
             const transcodeToMp4 = (inputPath, outMp4Path, cleanupInput) => {
                 globalThis.__agyTranscodeJobs = globalThis.__agyTranscodeJobs || new Map();
                 const existingJob = globalThis.__agyTranscodeJobs.get(outMp4Path);
@@ -922,8 +1032,9 @@ function createMediaRequestHandler() {
 function startMediaServer() {
     if (mediaServer) return;
     mediaServer = http.createServer(createMediaRequestHandler());
+    const requestedPort = parseMediaPort(process.env.AGY_MEDIA_PORT, 0);
 
-    mediaServer.listen(0, '127.0.0.1', () => {
+    mediaServer.listen(requestedPort, '127.0.0.1', () => {
         const addr = mediaServer.address();
         mediaPort = addr && typeof addr === 'object' ? addr.port : 0;
         log(`Local Wallpaper Engine media server listening on http://127.0.0.1:${mediaPort}`);
@@ -1505,7 +1616,9 @@ function shutdown(signal) {
         try { payloadWatcher.close(); } catch (_) {}
         payloadWatcher = null;
     }
-    closeAgyBgWindowSync();
+    if (!isPreviewOnlyMode()) {
+        closeAgyBgWindowSync();
+    }
     if (mediaServer) {
         try {
             mediaServer.close();
@@ -1529,26 +1642,33 @@ function shutdown(signal) {
 }
 
 if (require.main === module) {
-    acquirePidLock();
-    process.on('SIGINT', () => shutdown('SIGINT'));
-    process.on('SIGTERM', () => shutdown('SIGTERM'));
-    process.on('exit', removePidLock);
+    if (isPreviewOnlyMode()) {
+        process.on('SIGINT', () => shutdown('SIGINT'));
+        process.on('SIGTERM', () => shutdown('SIGTERM'));
+        startMediaServer();
+        console.log('[theme-daemon] Running in read-only preview mode (CDP injection & shortcut self-heal disabled).');
+    } else {
+        acquirePidLock();
+        process.on('SIGINT', () => shutdown('SIGINT'));
+        process.on('SIGTERM', () => shutdown('SIGTERM'));
+        process.on('exit', removePidLock);
 
-    log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
-    startMediaServer();
-    watchPayload();
-    const runScanLoop = async () => {
-        try {
-            await scanPages();
-        } catch (err) {
-            log(`scanPages error: ${err.message}`);
-        }
-        const delay = (consecutivePortFailures > 0 && sessions.size === 0)
-            ? Math.min(6000, 1500 * Math.min(4, consecutivePortFailures))
-            : 1500;
-        scanTimer = setTimeout(runScanLoop, delay);
-    };
-    scanTimer = setTimeout(runScanLoop, 120);
+        log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
+        startMediaServer();
+        watchPayload();
+        const runScanLoop = async () => {
+            try {
+                await scanPages();
+            } catch (err) {
+                log(`scanPages error: ${err.message}`);
+            }
+            const delay = (consecutivePortFailures > 0 && sessions.size === 0)
+                ? Math.min(6000, 1500 * Math.min(4, consecutivePortFailures))
+                : 1500;
+            scanTimer = setTimeout(runScanLoop, delay);
+        };
+        scanTimer = setTimeout(runScanLoop, 120);
+    }
 }
 
 module.exports = {
@@ -1557,8 +1677,12 @@ module.exports = {
     isSafeSubPath,
     parseByteRange,
     isAllowedOrigin,
+    isCrossSiteBrowserRequest,
     isValidSessionToken,
     isValidSlotName,
+    parseMediaPort,
+    loadThemesSummary,
+    renderPreviewHtml,
     createMediaRequestHandler,
     SESSION_TOKEN,
 };

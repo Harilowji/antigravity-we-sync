@@ -458,7 +458,12 @@ def main() -> None:
             if is_we_running():
                 break
 
-    slot_state_file = Path.home() / ".gemini" / "config" / "skills" / "antigravity-custom-theme" / ".agy_slot_state.json"
+    env_slot_state = os.environ.get("AGY_SLOT_STATE_FILE", "").strip()
+    slot_state_file = (
+        Path(env_slot_state)
+        if env_slot_state
+        else Path.home() / ".gemini" / "config" / "skills" / "antigravity-custom-theme" / ".agy_slot_state.json"
+    )
     slot_state: dict[str, str] = {}
     try:
         if slot_state_file.is_file():
