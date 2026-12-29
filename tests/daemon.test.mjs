@@ -18,8 +18,18 @@ const {
   parseMediaPort,
   loadThemesSummary,
   createMediaRequestHandler,
+  resolveStateDir,
+  getSidecarManifestPaths,
+  ensureSidecarManifestRegistered,
+  runAntigravityUpdateAutoHeal,
   SESSION_TOKEN,
 } = require('../daemon/theme_daemon.js');
+const { evaluateHealthcheckReport } = require('../scripts/verify_cdp.js');
+const {
+  WINDOWS_SCHEDULED_TASKS,
+  removeWindowsScheduledTasks,
+  handleExternalState,
+} = require('../scripts/uninstall.js');
 
 function buildMockPkg(entries) {
   const ver = Buffer.from('PKGV0001', 'utf8');
@@ -300,5 +310,185 @@ test('activate_we_scene.py rejects invalid scene id and slot injection on Window
     assert.match(resBadSlot.error, /Invalid slot/i);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveStateDir stays outside Antigravity install dir and honors AGY_STATE_DIR override', () => {
+  const prev = process.env.AGY_STATE_DIR;
+  try {
+    delete process.env.AGY_STATE_DIR;
+    const defDir = resolveStateDir();
+    assert.ok(defDir.endsWith('antigravity-we-sync'));
+    assert.equal(defDir.toLowerCase().includes('programs\\antigravity'), false);
+
+    const custom = path.join(os.tmpdir(), 'agy_custom_state_dir');
+    process.env.AGY_STATE_DIR = custom;
+    assert.equal(resolveStateDir(), path.resolve(custom));
+  } finally {
+    if (prev === undefined) delete process.env.AGY_STATE_DIR;
+    else process.env.AGY_STATE_DIR = prev;
+  }
+});
+
+test('ensureSidecarManifestRegistered and runAntigravityUpdateAutoHeal detect version/path drift and re-register manifests', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_heal_'));
+  try {
+    const homeDir = path.join(tmpRoot, 'home');
+    const stateFile = path.join(tmpRoot, 'state', 'update_state.json');
+    const daemonA = path.join(tmpRoot, 'repoA', 'daemon', 'theme_daemon.js');
+    const daemonB = path.join(tmpRoot, 'repoB', 'daemon', 'theme_daemon.js');
+
+    // Initial registration
+    const reg1 = ensureSidecarManifestRegistered({ homeDir, daemonPath: daemonA });
+    assert.equal(reg1.changed, true);
+    const paths = getSidecarManifestPaths(homeDir);
+    assert.equal(fs.existsSync(paths.pluginJsonPath), true);
+    assert.equal(fs.existsSync(paths.sidecarJsonPath), true);
+    const s1 = JSON.parse(fs.readFileSync(paths.sidecarJsonPath, 'utf8'));
+    assert.equal(s1.args[0], path.resolve(daemonA));
+
+    // Idempotent second call
+    const reg2 = ensureSidecarManifestRegistered({ homeDir, daemonPath: daemonA });
+    assert.equal(reg2.changed, false);
+
+    // Baseline auto-heal records v2.42.0
+    const heal1 = runAntigravityUpdateAutoHeal({
+      stateFile,
+      homeDir,
+      daemonPath: daemonA,
+      detectedInstall: { exePath: 'C:\\Fake\\Antigravity.exe', version: '2.42.0' },
+      skipShortcuts: true,
+      quiet: true,
+      allowInPreview: true,
+    });
+    assert.equal(heal1.skipped, false);
+    assert.equal(fs.existsSync(stateFile), true);
+
+    // Simulate Antigravity upgrade to 2.43.1 + repo path change + missing plugin.json
+    fs.unlinkSync(paths.pluginJsonPath);
+    const heal2 = runAntigravityUpdateAutoHeal({
+      stateFile,
+      homeDir,
+      daemonPath: daemonB,
+      detectedInstall: { exePath: 'C:\\Fake\\Antigravity.exe', version: '2.43.1' },
+      skipShortcuts: true,
+      quiet: true,
+      allowInPreview: true,
+    });
+    assert.equal(heal2.healed, true);
+    assert.equal(heal2.versionChanged, true);
+    assert.equal(heal2.sidecarChanged, true);
+    assert.equal(fs.existsSync(paths.pluginJsonPath), true);
+    const s2 = JSON.parse(fs.readFileSync(paths.sidecarJsonPath, 'utf8'));
+    assert.equal(s2.args[0], path.resolve(daemonB));
+    const savedState = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.equal(savedState.antigravityVersion, '2.43.1');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('evaluateHealthcheckReport passes valid v2.43+ snapshot and flags selector/rect/var/blur/snow regressions', () => {
+  const validReport = {
+    themeActive: true,
+    hasLiveBlurRule: false,
+    snowOverlayPresent: true,
+    snowOrnamentSuppressed: true,
+    selectors: {
+      shell: { selector: '.agy-shell', required: true, found: true, visible: true, rect: { x: 0, y: 0, w: 1920, h: 1080 } },
+      settingsTrigger: { selector: '#agy-custom-theme-sidebar-btn', required: true, found: true, visible: true, rect: { x: 8, y: 154, w: 240, h: 32 } },
+      composer: { selector: '.surface-composer', required: true, found: true, visible: true, rect: { x: 700, y: 920, w: 768, h: 125 } },
+    },
+    agyVars: { '--agy-sidebar-w': '256px', '--agy-hdr-h': '46px' },
+    liveHints: { composerBeforeDisplay: 'none' },
+  };
+  assert.equal(evaluateHealthcheckReport(validReport).ok, true);
+
+  const brokenReport = {
+    themeActive: true,
+    hasLiveBlurRule: true,
+    snowOverlayPresent: true,
+    snowOrnamentSuppressed: false,
+    selectors: {
+      shell: { selector: '.agy-shell', required: true, found: true, visible: false, rect: { x: 0, y: 0, w: 0, h: 0 } },
+      settingsTrigger: { selector: '#agy-custom-theme-sidebar-btn', required: true, found: false, visible: false, rect: null },
+    },
+    agyVars: { '--agy-sidebar-w': '', '--agy-hdr-h': '0px' },
+    liveHints: { composerBeforeDisplay: 'block' },
+  };
+  const check = evaluateHealthcheckReport(brokenReport);
+  assert.equal(check.ok, false);
+  const types = new Set(check.mismatches.map((m) => m.type));
+  assert.ok(types.has('gpu-hygiene'));
+  assert.ok(types.has('zero-rect'));
+  assert.ok(types.has('selector-missing'));
+  assert.ok(types.has('css-var'));
+  assert.ok(types.has('seasonal-clash'));
+});
+
+test('draft_selector_patch.py builds dry-run prompt from dom_snapshot_diff.json without modifying repo files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_patch_draft_'));
+  try {
+    const diffPath = path.join(tmpDir, 'dom_snapshot_diff.json');
+    fs.writeFileSync(diffPath, JSON.stringify({
+      status: 'mismatch',
+      failedPages: [{
+        page: { url: 'http://127.0.0.1:10239/' },
+        mismatches: [{ type: 'selector-missing', key: 'settingsTrigger', selector: '#agy-custom-theme-sidebar-btn' }],
+      }],
+    }));
+    const scriptPath = path.resolve('scripts', 'draft_selector_patch.py');
+    const out = execFileSync('python', [scriptPath, '--diff', diffPath, '--dry-run-prompt'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    assert.ok(out.includes('DOM Snapshot Mismatch'));
+    assert.ok(out.includes('settingsTrigger'));
+    assert.ok(out.includes('backdrop-filter'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('uninstall.js cleans up AntigravityThemeAutoHeal on win32 and guards external state unless --purge-state', () => {
+  assert.ok(WINDOWS_SCHEDULED_TASKS.includes('AntigravityThemeAutoHeal'));
+  assert.ok(WINDOWS_SCHEDULED_TASKS.includes('AntigravityCodexCustomTheme'));
+
+  // Non-Windows platforms are a safe no-op
+  const nonWinCalls = [];
+  const nonWinRemoved = removeWindowsScheduledTasks({
+    platform: 'linux',
+    quiet: true,
+    execTaskDelete: (name) => nonWinCalls.push(name),
+  });
+  assert.deepEqual(nonWinRemoved, []);
+  assert.deepEqual(nonWinCalls, []);
+
+  // Windows tolerates absent tasks and removes existing ones cleanly
+  const winRemoved = removeWindowsScheduledTasks({
+    platform: 'win32',
+    quiet: true,
+    execTaskDelete: (name) => {
+      if (name === 'AntigravityCodexCustomTheme') throw new Error('Task not found');
+    },
+  });
+  assert.deepEqual(winRemoved, ['AntigravityThemeAutoHeal']);
+
+  // External state preserved by default; removed only with purgeState: true
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_uninstall_state_'));
+  try {
+    fs.writeFileSync(path.join(tmpState, 'theme_config.json'), '{"themeName":"WLOP Cosmic"}');
+
+    const kept = handleExternalState({ purgeState: false, stateDir: tmpState, quiet: true });
+    assert.equal(kept.existed, true);
+    assert.equal(kept.purged, false);
+    assert.equal(fs.existsSync(tmpState), true);
+
+    const purged = handleExternalState({ purgeState: true, stateDir: tmpState, quiet: true });
+    assert.equal(purged.existed, true);
+    assert.equal(purged.purged, true);
+    assert.equal(fs.existsSync(tmpState), false);
+  } finally {
+    if (fs.existsSync(tmpState)) fs.rmSync(tmpState, { recursive: true, force: true });
   }
 });

@@ -105,15 +105,66 @@ function evaluatePage(wsUrl, expression) {
 }
 
 const INSPECT_EXPR = `(() => {
+    const rectOf = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+    };
     const styleEl = document.getElementById('antigravity-custom-theme-active');
     const shellEl = document.querySelector('.agy-shell');
-    const mainGrid = document.querySelector('div.flex.h-full.flex-col.overflow-hidden.relative > div.flex.flex-1.flex-row.overflow-hidden.relative');
+    const mainGrid = document.querySelector('[data-testid="aux-pane-split"], div.flex.h-full.flex-col.overflow-hidden.relative > div.flex.flex-1.flex-row.overflow-hidden.relative');
     const projPill = document.querySelector('[data-testid="project-selector-trigger"]');
-    const envPill = document.querySelector('[aria-label="Select Environment"]');
+    const envPill = document.querySelector('[data-testid="location-selector-trigger"], [aria-label="Select Environment"]');
+    const sidebarTrigger = document.getElementById('agy-custom-theme-sidebar-btn');
+    const composerEl = document.querySelector('.surface-composer, .surface-composer-card, div.relative.flex.flex-col.rounded-lg.border');
+    const snowEl = document.querySelector('[data-testid="holiday-snow-overlay"]');
+    const composerBeforeDisplay = composerEl ? getComputedStyle(composerEl, '::before').display : null;
     const scrollers = Array.from(document.querySelectorAll('.overflow-y-auto, [data-main-content-body], [data-side-panel-body]'));
     const liveBlurScrollers = scrollers.filter((el) => /blur\\(/i.test(getComputedStyle(el).backdropFilter || ''));
     const shellBackdrop = shellEl ? (getComputedStyle(shellEl).backdropFilter || 'none') : 'none';
     const hasLiveBlurRule = /blur\\(/i.test(shellBackdrop) || liveBlurScrollers.length > 0;
+
+    const coreSelectorSpec = [
+        { key: 'shell', selector: '.agy-shell', required: true },
+        { key: 'sidebarSplit', selector: '[data-testid="sidebar-split"]', required: true },
+        { key: 'auxPaneSplit', selector: '[data-testid="aux-pane-split"]', required: true },
+        { key: 'sidebarNavItems', selector: '[data-testid="sidebar-navigation-items"]', required: true },
+        { key: 'settingsTrigger', selector: '#agy-custom-theme-sidebar-btn', required: true },
+        { key: 'titlebar', selector: '[class*="@container/titlebar"]', required: true },
+        { key: 'composer', selector: '.surface-composer', required: true },
+        { key: 'composerCard', selector: '.surface-composer-card', required: true },
+        { key: 'projectPill', selector: '[data-testid="project-selector-trigger"]', required: false },
+        { key: 'locationPill', selector: '[data-testid="location-selector-trigger"], [aria-label="Select Environment"]', required: false },
+        { key: 'snowOverlay', selector: '[data-testid="holiday-snow-overlay"]', required: false },
+    ];
+    const selectors = {};
+    for (const item of coreSelectorSpec) {
+        const el = document.querySelector(item.selector);
+        const rect = rectOf(el);
+        selectors[item.key] = {
+            selector: item.selector,
+            required: item.required,
+            found: Boolean(el),
+            rect,
+            visible: Boolean(rect && rect.w > 0 && rect.h > 0),
+        };
+    }
+
+    const agyVars = {};
+    if (shellEl) {
+        const cs = getComputedStyle(shellEl);
+        for (const k of ['--agy-sidebar-w', '--agy-hdr-h', '--agy-hole-clip', '--agy-static-wp', '--agy-l-glass-bg']) {
+            agyVars[k] = (shellEl.style.getPropertyValue(k) || cs.getPropertyValue(k) || '').trim();
+        }
+    }
+
+    const liveHints = {
+        testIds: Array.from(new Set(Array.from(document.querySelectorAll('[data-testid]')).map((e) => e.getAttribute('data-testid')).filter(Boolean))).slice(0, 60),
+        composerClasses: composerEl && typeof composerEl.className === 'string' ? composerEl.className.slice(0, 140) : null,
+        snowActive: Boolean(snowEl),
+        composerBeforeDisplay,
+    };
+
     return {
         url: location.href,
         viewport: { width: window.innerWidth, height: window.innerHeight },
@@ -130,10 +181,53 @@ const INSPECT_EXPR = `(() => {
         scrollerCount: scrollers.length,
         liveBlurScrollerCount: liveBlurScrollers.length,
         hasLiveBlurRule,
-        settingsTriggerPresent: Boolean(document.getElementById('agy-custom-theme-sidebar-btn')),
-        composerPresent: Boolean(document.querySelector('div.relative.flex.flex-col.rounded-lg.border')),
+        settingsTriggerPresent: Boolean(sidebarTrigger),
+        composerPresent: Boolean(composerEl),
+        snowOverlayPresent: Boolean(snowEl),
+        snowOrnamentSuppressed: !snowEl || composerBeforeDisplay === 'none',
+        selectors,
+        agyVars,
+        liveHints,
     };
 })()`;
+
+function evaluateHealthcheckReport(report) {
+    const mismatches = [];
+    if (!report || !report.themeActive) {
+        mismatches.push({ type: 'style', key: 'themeActive', expected: true, actual: Boolean(report && report.themeActive) });
+    }
+    if (report && report.hasLiveBlurRule) {
+        mismatches.push({ type: 'gpu-hygiene', key: 'hasLiveBlurRule', expected: false, actual: true });
+    }
+    const selectors = (report && report.selectors) || {};
+    for (const [key, info] of Object.entries(selectors)) {
+        if (!info || !info.required) continue;
+        if (!info.found) {
+            mismatches.push({ type: 'selector-missing', key, selector: info.selector, actual: null });
+        } else if (!info.visible) {
+            mismatches.push({ type: 'zero-rect', key, selector: info.selector, rect: info.rect });
+        }
+    }
+    const vars = (report && report.agyVars) || {};
+    for (const reqVar of ['--agy-sidebar-w', '--agy-hdr-h']) {
+        const val = String(vars[reqVar] || '').trim();
+        if (!val || !/^\d+(\.\d+)?px$/.test(val) || parseFloat(val) <= 0) {
+            mismatches.push({ type: 'css-var', key: reqVar, expected: '>0px', actual: val || null });
+        }
+    }
+    if (report && report.snowOverlayPresent && !report.snowOrnamentSuppressed) {
+        mismatches.push({
+            type: 'seasonal-clash',
+            key: 'snowOrnamentSuppressed',
+            expected: 'none',
+            actual: report.liveHints && report.liveHints.composerBeforeDisplay,
+        });
+    }
+    return {
+        ok: mismatches.length === 0,
+        mismatches,
+    };
+}
 
 const { execFileSync } = require('child_process');
 
@@ -161,6 +255,11 @@ function probeCodexPort() {
 async function main() {
     const argIdx = process.argv.indexOf('--target');
     const targetMode = (argIdx !== -1 && process.argv[argIdx + 1]) ? process.argv[argIdx + 1].toLowerCase() : 'all';
+    const isHealthcheck = process.argv.includes('--healthcheck');
+    const outIdx = process.argv.indexOf('--out');
+    const diffOutPath = (outIdx !== -1 && process.argv[outIdx + 1])
+        ? path.resolve(process.argv[outIdx + 1])
+        : path.resolve(__dirname, '..', 'dom_snapshot_diff.json');
     const pages = [];
 
     if (targetMode === 'all' || targetMode === 'antigravity') {
@@ -203,7 +302,49 @@ async function main() {
         results.push({ app: page.app, id: page.id, title: page.title, ...report });
     }
 
-    console.log(JSON.stringify(results, null, 2));
+    if (isHealthcheck) {
+        const agyResults = results.filter((r) => r.app === 'antigravity');
+        const evalList = (agyResults.length ? agyResults : results).map((r) => ({
+            page: { app: r.app, id: r.id, url: r.url, viewport: r.viewport },
+            ...evaluateHealthcheckReport(r),
+            agyVars: r.agyVars,
+            selectors: r.selectors,
+            liveHints: r.liveHints,
+        }));
+        const failed = evalList.filter((e) => !e.ok);
+        if (failed.length > 0) {
+            const snapshotDiff = {
+                generatedAt: new Date().toISOString(),
+                status: 'mismatch',
+                pagesChecked: evalList.length,
+                failedPages: failed.map((f) => ({
+                    page: f.page,
+                    mismatches: f.mismatches,
+                    agyVars: f.agyVars,
+                    liveHints: f.liveHints,
+                })),
+            };
+            fs.writeFileSync(diffOutPath, JSON.stringify(snapshotDiff, null, 2), 'utf8');
+            console.error(`[verify-cdp] HEALTHCHECK FAIL: ${failed.length}/${evalList.length} page(s) have mismatches. Wrote ${diffOutPath}`);
+            console.error(JSON.stringify(snapshotDiff.failedPages.map((f) => f.mismatches), null, 2));
+            process.exit(1);
+        }
+        if (fs.existsSync(diffOutPath) && outIdx === -1) {
+            try { fs.unlinkSync(diffOutPath); } catch (_) {}
+        }
+        const summary = evalList.map((e) => ({
+            url: e.page.url,
+            selectorsPassed: Object.values(e.selectors || {}).filter((s) => s.required && s.found && s.visible).length,
+            agyVars: e.agyVars,
+            snowActive: Boolean(e.liveHints && e.liveHints.snowActive),
+        }));
+        console.log(JSON.stringify({ status: 'ok', summary }, null, 2));
+        console.log(`[verify-cdp] HEALTHCHECK PASS: ${evalList.length}/${evalList.length} page(s) verified (core selectors, rects, --agy-* vars, zero live blur).`);
+        return;
+    }
+
+    const compactResults = results.map(({ liveHints, ...rest }) => rest);
+    console.log(JSON.stringify(compactResults, null, 2));
 
     const themedPages = results.filter((r) => r.themeActive);
     if (themedPages.length === 0) {
@@ -217,7 +358,15 @@ async function main() {
     console.log(`[verify-cdp] PASS: ${themedPages.length}/${results.length} page(s) themed with zero live blur.`);
 }
 
-main().catch((err) => {
-    console.error(`[verify-cdp] Error: ${err.message}`);
-    process.exit(1);
-});
+if (require.main === module) {
+    main().catch((err) => {
+        console.error(`[verify-cdp] Error: ${err.message}`);
+        process.exit(1);
+    });
+}
+
+module.exports = {
+    INSPECT_EXPR,
+    evaluateHealthcheckReport,
+    resolvePortFile,
+};

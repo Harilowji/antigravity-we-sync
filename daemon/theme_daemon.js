@@ -111,14 +111,270 @@ if (typeof globalThis.WebSocket !== 'function') {
     process.exit(1);
 }
 
+function resolveStateDir() {
+    if (process.env.AGY_STATE_DIR) {
+        return path.resolve(process.env.AGY_STATE_DIR);
+    }
+    const home = os.homedir();
+    if (process.platform === 'win32') {
+        const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+        return path.join(appData, 'antigravity-we-sync');
+    }
+    if (process.platform === 'darwin') {
+        return path.join(home, 'Library', 'Application Support', 'antigravity-we-sync');
+    }
+    const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    return path.join(xdg, 'antigravity-we-sync');
+}
+
+function ensureDirSync(dirPath) {
+    try {
+        if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
+    } catch (_) {}
+}
+
+function atomicWriteJson(filePath, obj) {
+    ensureDirSync(path.dirname(filePath));
+    const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+        fs.writeFileSync(tmpFile, JSON.stringify(obj, null, 2), 'utf8');
+        fs.renameSync(tmpFile, filePath);
+        return true;
+    } catch (err) {
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+        return false;
+    }
+}
+
 const ROOT_DIR = path.resolve(__dirname, '..');
+const STATE_DIR = resolveStateDir();
 const PID_FILE = path.join(ROOT_DIR, 'daemon.pid');
-const CONFIG_FILE = process.env.AGY_CONFIG_PATH || path.join(ROOT_DIR, 'theme_config.json');
-const CODEX_CONFIG_FILE = process.env.AGY_CODEX_CONFIG_PATH || path.join(ROOT_DIR, 'codex_theme_config.json');
+const CONFIG_FILE = process.env.AGY_CONFIG_PATH || path.join(STATE_DIR, 'theme_config.json');
+const CODEX_CONFIG_FILE = process.env.AGY_CODEX_CONFIG_PATH || path.join(STATE_DIR, 'codex_theme_config.json');
+const UPDATE_STATE_FILE = path.join(STATE_DIR, 'update_state.json');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const PAYLOAD_PATH = path.join(DIST_DIR, 'theme_payload.js');
 const LOG_FILE = path.join(ROOT_DIR, 'daemon.log');
 const DEFAULT_CONFIG = {};
+
+function migrateLegacyConfigIfNeeded() {
+    if (isPreviewOnlyMode()) return false;
+    let migrated = false;
+    const pairs = [
+        {
+            target: CONFIG_FILE,
+            legacy: [
+                path.join(ROOT_DIR, 'theme_config.json'),
+                path.join(os.homedir(), '.gemini', 'config', 'skills', 'antigravity-custom-theme', 'theme_config.json'),
+            ],
+        },
+        {
+            target: CODEX_CONFIG_FILE,
+            legacy: [
+                path.join(ROOT_DIR, 'codex_theme_config.json'),
+                path.join(os.homedir(), '.gemini', 'config', 'skills', 'antigravity-custom-theme', 'codex_theme_config.json'),
+            ],
+        },
+    ];
+    for (const pair of pairs) {
+        if (fs.existsSync(pair.target)) continue;
+        const src = pair.legacy.find((p) => path.resolve(p) !== path.resolve(pair.target) && fs.existsSync(p));
+        if (!src) continue;
+        try {
+            const parsed = JSON.parse(fs.readFileSync(src, 'utf8'));
+            if (parsed && typeof parsed === 'object' && atomicWriteJson(pair.target, parsed)) {
+                log(`Migrated persisted config to external state dir: ${pair.target}`);
+                migrated = true;
+            }
+        } catch (_) {}
+    }
+    return migrated;
+}
+
+function detectAntigravityInstall(opts = {}) {
+    const platform = opts.platform || process.platform;
+    if (opts.exeOverride && fs.existsSync(opts.exeOverride)) {
+        const st = fs.statSync(opts.exeOverride);
+        return { exePath: opts.exeOverride, version: opts.versionOverride || `mtime:${Math.floor(st.mtimeMs)}` };
+    }
+    if (platform === 'win32') {
+        const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+        const candidates = [
+            path.join(localApp, 'Programs', 'Antigravity', 'Antigravity.exe'),
+            path.join(localApp, 'Programs', 'antigravity', 'Antigravity.exe'),
+        ];
+        const exePath = candidates.find((p) => fs.existsSync(p)) || null;
+        if (!exePath) return { exePath: null, version: null };
+        let version = null;
+        try {
+            const ps = `(Get-Item -LiteralPath '${exePath.replace(/'/g, "''")}').VersionInfo.FileVersion`;
+            const out = execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+                encoding: 'utf8',
+                timeout: 3000,
+                windowsHide: true,
+            }).trim();
+            if (out) version = out;
+        } catch (_) {}
+        if (!version) {
+            try {
+                const st = fs.statSync(exePath);
+                version = `size:${st.size}:mtime:${Math.floor(st.mtimeMs)}`;
+            } catch (_) {}
+        }
+        return { exePath, version };
+    }
+    if (platform === 'darwin') {
+        const plist = '/Applications/Antigravity.app/Contents/Info.plist';
+        if (fs.existsSync(plist)) {
+            try {
+                const txt = fs.readFileSync(plist, 'utf8');
+                const m = txt.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+                return { exePath: '/Applications/Antigravity.app', version: m ? m[1].trim() : 'unknown' };
+            } catch (_) {
+                return { exePath: '/Applications/Antigravity.app', version: 'unknown' };
+            }
+        }
+        return { exePath: null, version: null };
+    }
+    const linuxBin = ['/usr/bin/antigravity', '/usr/local/bin/antigravity'].find((p) => fs.existsSync(p)) || null;
+    if (!linuxBin) return { exePath: null, version: null };
+    try {
+        const st = fs.statSync(linuxBin);
+        return { exePath: linuxBin, version: `mtime:${Math.floor(st.mtimeMs)}` };
+    } catch (_) {
+        return { exePath: linuxBin, version: 'unknown' };
+    }
+}
+
+function getSidecarManifestPaths(homeDir = os.homedir()) {
+    const pluginRoot = path.join(homeDir, '.gemini', 'config', 'plugins', 'antigravity-custom-theme-plugin');
+    const sidecarDir = path.join(pluginRoot, 'sidecars', 'theme-engine');
+    return {
+        pluginRoot,
+        sidecarDir,
+        pluginJsonPath: path.join(pluginRoot, 'plugin.json'),
+        sidecarJsonPath: path.join(sidecarDir, 'sidecar.json'),
+    };
+}
+
+function ensureSidecarManifestRegistered(opts = {}) {
+    const homeDir = opts.homeDir || os.homedir();
+    const daemonScript = path.resolve(opts.daemonPath || path.join(ROOT_DIR, 'daemon', 'theme_daemon.js'));
+    const { pluginRoot, sidecarDir, pluginJsonPath, sidecarJsonPath } = getSidecarManifestPaths(homeDir);
+    let needsWrite = false;
+
+    if (!fs.existsSync(pluginJsonPath) || !fs.existsSync(sidecarJsonPath)) {
+        needsWrite = true;
+    } else {
+        try {
+            const pObj = JSON.parse(fs.readFileSync(pluginJsonPath, 'utf8'));
+            const sObj = JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8'));
+            const curArg = Array.isArray(sObj?.args) ? String(sObj.args[0] || '') : '';
+            if (!pObj?.name || path.resolve(curArg) !== daemonScript || sObj?.command !== 'node') {
+                needsWrite = true;
+            }
+        } catch (_) {
+            needsWrite = true;
+        }
+    }
+
+    if (!needsWrite && !opts.force) {
+        return { changed: false, pluginJsonPath, sidecarJsonPath };
+    }
+
+    ensureDirSync(pluginRoot);
+    ensureDirSync(sidecarDir);
+
+    const pluginPayload = {
+        name: 'antigravity-custom-theme-plugin',
+        description: 'Auto-starts and auto-stops the Antigravity Custom Theme & Live Wallpaper Engine daemon alongside Antigravity.',
+    };
+    const sidecarPayload = {
+        command: 'node',
+        args: [daemonScript],
+        restart_policy: 'always',
+        display_name: 'Custom Theme Engine',
+        description: 'Background CDP theme injector and Wallpaper Engine local media server.',
+        has_web_ui: true,
+        ui_config: {
+            display_name: 'Custom Theme Engine',
+            views: [],
+        },
+    };
+
+    const ok1 = atomicWriteJson(pluginJsonPath, pluginPayload);
+    const ok2 = atomicWriteJson(sidecarJsonPath, sidecarPayload);
+    return { changed: ok1 && ok2, pluginJsonPath, sidecarJsonPath };
+}
+
+let cachedAntigravityVersion = null;
+
+function runAntigravityUpdateAutoHeal(opts = {}) {
+    if (isPreviewOnlyMode() && !opts.allowInPreview) {
+        return { skipped: true, reason: 'preview-only' };
+    }
+    const stateFile = opts.stateFile || UPDATE_STATE_FILE;
+    const daemonPath = path.resolve(opts.daemonPath || path.join(ROOT_DIR, 'daemon', 'theme_daemon.js'));
+    const detected = opts.detectedInstall || detectAntigravityInstall();
+    cachedAntigravityVersion = detected.version || cachedAntigravityVersion;
+
+    let prev = {};
+    try {
+        if (fs.existsSync(stateFile)) {
+            prev = JSON.parse(fs.readFileSync(stateFile, 'utf8')) || {};
+        }
+    } catch (_) {}
+
+    const versionChanged = Boolean(detected.version && prev.antigravityVersion && prev.antigravityVersion !== detected.version);
+    const pathChanged = Boolean(detected.exePath && prev.antigravityExe && path.resolve(prev.antigravityExe) !== path.resolve(detected.exePath));
+    const firstRun = !prev.antigravityVersion && Boolean(detected.version);
+
+    const sidecarRes = ensureSidecarManifestRegistered({
+        homeDir: opts.homeDir,
+        daemonPath,
+        force: versionChanged || pathChanged,
+    });
+
+    const reasons = [];
+    if (versionChanged) reasons.push(`version:${prev.antigravityVersion}->${detected.version}`);
+    if (pathChanged) reasons.push('exe-path-changed');
+    if (sidecarRes.changed) reasons.push('sidecar-reregistered');
+    if (firstRun && !reasons.length) reasons.push('baseline-recorded');
+
+    let shortcutsHealed = false;
+    if ((versionChanged || pathChanged || sidecarRes.changed || opts.healShortcuts) && process.platform === 'win32' && !opts.skipShortcuts) {
+        try {
+            ensureWindowsShortcutsAndRelaunchIfNeeded({ noRelaunch: true, force: true });
+            shortcutsHealed = true;
+        } catch (_) {}
+    }
+
+    if (reasons.length > 0 || !fs.existsSync(stateFile)) {
+        atomicWriteJson(stateFile, {
+            antigravityVersion: detected.version || prev.antigravityVersion || null,
+            antigravityExe: detected.exePath || prev.antigravityExe || null,
+            daemonPath,
+            stateDir: path.dirname(stateFile),
+            lastHealAt: new Date().toISOString(),
+            lastHealReasons: reasons,
+        });
+    }
+
+    if (reasons.length > 0 && !opts.quiet) {
+        log(`Update auto-heal completed (${reasons.join(', ')}; shortcuts=${shortcutsHealed}).`);
+    }
+    return {
+        skipped: false,
+        healed: versionChanged || pathChanged || sidecarRes.changed,
+        reasons,
+        versionChanged,
+        pathChanged,
+        sidecarChanged: sidecarRes.changed,
+        shortcutsHealed,
+        detected,
+        stateFile,
+    };
+}
 
 const MIME_TYPES = {
     '.mp4': 'video/mp4',
@@ -544,6 +800,8 @@ function createMediaRequestHandler() {
                 workshopDetected: Boolean(wsDir),
                 payloadBuilt: fs.existsSync(PAYLOAD_PATH),
                 attachedSessions: sessions.size,
+                stateDir: STATE_DIR,
+                antigravityVersion: cachedAntigravityVersion,
             }, null, 2));
             return;
         }
@@ -1114,21 +1372,42 @@ function isPidAlive(pid) {
     }
 }
 
+function isSidecarHosted() {
+    const p = parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || '', 10);
+    return Number.isFinite(p) && p > 0;
+}
+
 function acquirePidLock() {
+    const amSidecar = isSidecarHosted();
     if (fs.existsSync(PID_FILE)) {
-        const existingPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+        const lines = fs.readFileSync(PID_FILE, 'utf8').trim().split(/\r?\n/);
+        const existingPid = parseInt(lines[0] || '', 10);
+        const existingMode = (lines[1] || 'standalone').trim().toLowerCase();
         if (existingPid && existingPid !== process.pid && isPidAlive(existingPid)) {
-            log(`Another daemon instance is already running (PID ${existingPid}). Exiting.`);
-            process.exit(0);
+            if (amSidecar && existingMode !== 'sidecar') {
+                // Sidecar-hosted instance takes over cleanly from a standalone daemon to prevent sidecar restart loops
+                log(`Sidecar daemon taking over from standalone PID ${existingPid}.`);
+                try {
+                    process.kill(existingPid, 'SIGTERM');
+                } catch (_) {}
+                const deadline = Date.now() + 1200;
+                while (Date.now() < deadline && isPidAlive(existingPid)) {
+                    // Brief synchronous yield until old standalone process exits
+                    try { execFileSync(process.execPath, ['-e', 'setTimeout(()=>{},80)'], { timeout: 250, windowsHide: true }); } catch (_) { break; }
+                }
+            } else {
+                log(`Another daemon instance is already running (PID ${existingPid}, mode=${existingMode}). Exiting.`);
+                process.exit(0);
+            }
         }
     }
-    fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
+    fs.writeFileSync(PID_FILE, `${process.pid}\n${amSidecar ? 'sidecar' : 'standalone'}\n`, 'utf8');
 }
 
 function removePidLock() {
     try {
         if (fs.existsSync(PID_FILE)) {
-            const pid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+            const pid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim().split(/\r?\n/)[0] || '', 10);
             if (pid === process.pid) {
                 fs.unlinkSync(PID_FILE);
             }
@@ -1154,6 +1433,7 @@ function readConfig(isCodex = false) {
 
 function saveConfig(next, isCodex = false) {
     const file = isCodex ? CODEX_CONFIG_FILE : CONFIG_FILE;
+    ensureDirSync(path.dirname(file));
     const tmpFile = `${file}.tmp.${process.pid}`;
     try {
         const merged = { ...readConfig(isCodex), ...next };
@@ -1230,10 +1510,25 @@ let consecutivePortFailures = 0;
 let totalScans = 0;
 let cdpSelfHealAttempted = false;
 
-function ensureWindowsShortcutsAndRelaunchIfNeeded() {
-    if (process.platform !== 'win32' || cdpSelfHealAttempted) return;
-    cdpSelfHealAttempted = true;
+function ensureWindowsShortcutsAndRelaunchIfNeeded(opts = {}) {
+    if (process.platform !== 'win32' || (cdpSelfHealAttempted && !opts.force)) return;
+    if (!opts.noRelaunch) cdpSelfHealAttempted = true;
     try {
+        const relaunchBlock = opts.noRelaunch ? '' : `
+$mainProc = Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch 'register_loader' -and $_.CommandLine -notmatch 'mcp_entry' } | Select-Object -First 1
+if ($mainProc -and $mainProc.CommandLine -notmatch 'remote-debugging-port') {
+    $ageSec = ((Get-Date) - $mainProc.CreationDate).TotalSeconds
+    if ($mainProc.CommandLine -match '--updated' -or $ageSec -lt 35) {
+        $exe = "$env:LOCALAPPDATA\\Programs\\Antigravity\\Antigravity.exe"
+        if (-not (Test-Path $exe)) { $exe = "$env:LOCALAPPDATA\\Programs\\antigravity\\Antigravity.exe" }
+        if (Test-Path $exe) {
+            Stop-Process -Name Antigravity -Force
+            Start-Sleep -Milliseconds 600
+            Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=0'
+        }
+    }
+}
+`;
         const psScript = `
 $ErrorActionPreference = 'SilentlyContinue'
 $wsh = New-Object -ComObject WScript.Shell
@@ -1251,18 +1546,7 @@ foreach ($p in $shortcuts) {
         }
     }
 }
-$mainProc = Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' -and $_.CommandLine -notmatch 'register_loader' -and $_.CommandLine -notmatch 'mcp_entry' } | Select-Object -First 1
-if ($mainProc -and $mainProc.CommandLine -notmatch 'remote-debugging-port') {
-    $ageSec = ((Get-Date) - $mainProc.CreationDate).TotalSeconds
-    if ($mainProc.CommandLine -match '--updated' -or $ageSec -lt 35) {
-        $exe = "$env:LOCALAPPDATA\\Programs\\antigravity\\Antigravity.exe"
-        if (Test-Path $exe) {
-            Stop-Process -Name Antigravity -Force
-            Start-Sleep -Milliseconds 600
-            Start-Process -FilePath $exe -ArgumentList '--remote-debugging-port=0'
-        }
-    }
-}
+${relaunchBlock}
 `;
         execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript], {
             timeout: 7000,
@@ -1642,7 +1926,12 @@ function shutdown(signal) {
 }
 
 if (require.main === module) {
-    if (isPreviewOnlyMode()) {
+    if (process.argv.includes('--heal-only')) {
+        migrateLegacyConfigIfNeeded();
+        const healResult = runAntigravityUpdateAutoHeal({ healShortcuts: true });
+        console.log(JSON.stringify(healResult, null, 2));
+        process.exit(0);
+    } else if (isPreviewOnlyMode()) {
         process.on('SIGINT', () => shutdown('SIGINT'));
         process.on('SIGTERM', () => shutdown('SIGTERM'));
         startMediaServer();
@@ -1653,7 +1942,10 @@ if (require.main === module) {
         process.on('SIGTERM', () => shutdown('SIGTERM'));
         process.on('exit', removePidLock);
 
-        log(`Theme daemon started (PID ${process.pid}, platform=${process.platform}, portFile=${resolvePortFile()}).`);
+        migrateLegacyConfigIfNeeded();
+        runAntigravityUpdateAutoHeal();
+
+        log(`Theme daemon started (PID ${process.pid}, mode=${isSidecarHosted() ? 'sidecar' : 'standalone'}, stateDir=${STATE_DIR}, portFile=${resolvePortFile()}).`);
         startMediaServer();
         watchPayload();
         const runScanLoop = async () => {
@@ -1684,5 +1976,10 @@ module.exports = {
     loadThemesSummary,
     renderPreviewHtml,
     createMediaRequestHandler,
+    resolveStateDir,
+    detectAntigravityInstall,
+    getSidecarManifestPaths,
+    ensureSidecarManifestRegistered,
+    runAntigravityUpdateAutoHeal,
     SESSION_TOKEN,
 };

@@ -618,13 +618,20 @@
       const useDx11Stream = !IS_CODEX && isDx11Scene && Boolean(base && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
 
       const useDoubleBuffer = useDx11Stream || IS_CODEX;
+      const previewPosterUrl = live.previewFile ? buildMediaUrl(live.id, live.previewFile) : '';
       if (!useDoubleBuffer) {
         stopStandaloneSceneEngine();
         stopVideoElement(layer.querySelector('video'));
         layer.style.background = '';
         layer.innerHTML = '';
       } else {
-        layer.style.background = '';
+        // Show preview poster behind incoming DX11 stream so cold-start/preset restore never flashes black
+        const hasLiveChild = Boolean(layer.querySelector('video, canvas, iframe'));
+        if (!hasLiveChild && previewPosterUrl) {
+          layer.style.background = `#070910 url("${previewPosterUrl}") center / cover no-repeat`;
+        } else {
+          layer.style.background = '';
+        }
         // Double-buffering: keep the old <video>/<canvas> live & animating underneath while the new wallpaper loads/transcodes!
         layer.querySelectorAll('video, canvas, iframe').forEach(el => {
           el.dataset.agyStale = '1';
@@ -1528,6 +1535,7 @@
         box-sizing: border-box !important;
       }
       .agy-shell [data-testid="agent-response"] .md-table-scroll,
+      .agy-shell [data-testid="agent-response"] .md-table-host > div.overflow-x-auto,
       .agy-shell [data-testid="agent-response"] :has(> table):not(.md-table-frame) {
         display: block !important;
         width: 100% !important;
@@ -1553,21 +1561,25 @@
         box-sizing: border-box !important;
       }
       .agy-shell [data-testid="agent-response"] .md-table-scroll::-webkit-scrollbar,
+      .agy-shell [data-testid="agent-response"] .md-table-host > div.overflow-x-auto::-webkit-scrollbar,
       .agy-shell [data-testid="agent-response"] :has(> table):not(.md-table-frame)::-webkit-scrollbar {
         height: 8px !important;
         display: block !important;
       }
       .agy-shell [data-testid="agent-response"] .md-table-scroll::-webkit-scrollbar-track,
+      .agy-shell [data-testid="agent-response"] .md-table-host > div.overflow-x-auto::-webkit-scrollbar-track,
       .agy-shell [data-testid="agent-response"] :has(> table):not(.md-table-frame)::-webkit-scrollbar-track {
         background: ${isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(255, 255, 255, 0.06)'} !important;
         border-radius: 9999px !important;
       }
       .agy-shell [data-testid="agent-response"] .md-table-scroll::-webkit-scrollbar-thumb,
+      .agy-shell [data-testid="agent-response"] .md-table-host > div.overflow-x-auto::-webkit-scrollbar-thumb,
       .agy-shell [data-testid="agent-response"] :has(> table):not(.md-table-frame)::-webkit-scrollbar-thumb {
         background: ${isLight ? 'rgba(15, 23, 42, 0.34)' : 'rgba(148, 163, 184, 0.48)'} !important;
         border-radius: 9999px !important;
       }
       .agy-shell [data-testid="agent-response"] .md-table-scroll::-webkit-scrollbar-thumb:hover,
+      .agy-shell [data-testid="agent-response"] .md-table-host > div.overflow-x-auto::-webkit-scrollbar-thumb:hover,
       .agy-shell [data-testid="agent-response"] :has(> table):not(.md-table-frame)::-webkit-scrollbar-thumb:hover {
         background: ${isLight ? 'rgba(15, 23, 42, 0.54)' : 'rgba(148, 163, 184, 0.72)'} !important;
       }
@@ -1882,13 +1894,41 @@
         color: ${bubbleTheme.textColor} !important;
       }
 
-      /* Double-Border Input Composer */
+      /* Double-Border Input Composer (Dark Glass header when top selector strip is present) */
       .surface-composer {
         background: ${inputOuterBorder} !important;
         border-radius: 16px !important;
         padding: 1.5px !important;
         box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), 0 0 14px ${bubbleTheme.glow} !important;
         position: relative !important;
+      }
+
+      .surface-composer:has([data-testid="project-selector-trigger"], [data-testid="location-selector-trigger"], [data-testid="branch-pill-trigger"]) {
+        background: ${isLight ? 'rgba(255, 255, 255, 0.76)' : `linear-gradient(180deg, rgba(${overlayRgb}, 0.72) 0%, rgba(${overlayRgb}, 0.84) 100%)`} !important;
+        border: 1.5px solid ${mainTheme.borderColor} !important;
+        padding: 3px !important;
+      }
+
+      .surface-composer:has([data-testid="project-selector-trigger"], [data-testid="location-selector-trigger"], [data-testid="branch-pill-trigger"]) .surface-composer-card {
+        border: 1px solid ${mainTheme.borderColor} !important;
+      }
+
+      /* Coexist cleanly with Antigravity native winter snow & frost seasonal overlays */
+      .surface-composer:has([data-testid="holiday-snow-overlay"]) {
+        margin-top: 8px !important;
+      }
+      .surface-composer:has([data-testid="holiday-snow-overlay"])::before {
+        display: none !important;
+      }
+      .surface-composer [data-testid="holiday-snow-overlay"],
+      .surface-composer-card [data-testid="holiday-frost-overlay"] {
+        pointer-events: none !important;
+      }
+      .surface-composer [data-testid="holiday-frost-dismiss-button"] {
+        background: ${pillBg} !important;
+        color: ${pillText} !important;
+        border-color: ${pillBorder} !important;
+        z-index: 40 !important;
       }
 
       .surface-composer-card {
@@ -1900,6 +1940,7 @@
 
       /* High-contrast pill badges for top composer bar (adaptive light/dark theme) */
       .surface-composer [data-testid="project-selector-trigger"],
+      .surface-composer [data-testid="location-selector-trigger"],
       .surface-composer [data-testid="branch-pill-trigger"],
       .surface-composer [aria-label="Select Environment"],
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button,
@@ -1913,6 +1954,7 @@
         margin: 1px 2px !important;
         transition: background-color 0.15s ease, border-color 0.15s ease !important;
       }
+      .surface-composer [data-testid="location-selector-trigger"],
       .surface-composer [data-testid="branch-pill-trigger"],
       .surface-composer [aria-label="Select Environment"],
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button:not([data-testid="project-selector-trigger"]),
@@ -1922,6 +1964,7 @@
         gap: 4px !important;
       }
       .surface-composer [data-testid="project-selector-trigger"]:hover,
+      .surface-composer [data-testid="location-selector-trigger"]:hover,
       .surface-composer [data-testid="branch-pill-trigger"]:hover,
       .surface-composer [aria-label="Select Environment"]:hover,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button:hover,
@@ -1931,6 +1974,7 @@
         color: ${pillText} !important;
       }
       .surface-composer [data-testid="project-selector-trigger"] *,
+      .surface-composer [data-testid="location-selector-trigger"] *,
       .surface-composer [data-testid="branch-pill-trigger"] *,
       .surface-composer [aria-label="Select Environment"] *,
       .surface-composer > :not(.surface-composer-card) [data-testid="input-box-bottom-toolbar"] button *,
@@ -1982,6 +2026,7 @@
 
     syncTitleBarOverlay(st);
     scheduleTitleBarSync(st);
+    if (typeof updateGlassHud === 'function') updateGlassHud();
   }
 
   function syncTitleBarOverlay(stOverride) {
@@ -2041,6 +2086,8 @@
     if (settingsBtn) settingsBtn.remove();
     const modal = document.getElementById('agy-custom-theme-modal-backdrop');
     if (modal) modal.remove();
+    const hud = document.getElementById('agy-glass-hud');
+    if (hud) hud.remove();
     const liveLayer = document.getElementById('agy-live-wp-layer');
     if (liveLayer) {
       stopStandaloneSceneEngine();
@@ -2253,6 +2300,35 @@
           </div>
         </div>
 
+        <div style="margin-bottom: 24px;">
+          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">Theme Presets (${THEME_KEYS.length})</div>
+          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 12px;">Complete backdrop, palette, unified L-glass, and matching ornaments.</div>
+          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
+            ${THEME_KEYS.map(name => {
+              const th = THEMES[name];
+              const isSelected = name === st.themeName;
+              const thumbBg = th.wallpaper
+                ? `linear-gradient(180deg, rgba(0,0,0,0.15), rgba(14,12,12,0.85)), url('${th.wallpaper}')`
+                : (th.pureBg || th.bg);
+              const thumbOrnamentStyle = th.isOrnament
+                ? 'right: 10px; bottom: 8px; width: 76px; height: 24px; background-position: center;'
+                : 'right: 12px; bottom: 4px; width: 42px; height: 38px; background-position: bottom center;';
+              return `
+                <div class="agy-preset-card" data-name="${name}" style="border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: rgba(14, 12, 12, 0.82); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; transition: border-color 0.15s ease;">
+                  <div style="height: 68px; width: 100%; background-image: ${thumbBg}; background-size: cover; background-position: ${th.bgPosition || 'center'}; position: relative; display: flex; align-items: flex-end; padding: 8px 14px;">
+                    ${th.sticker ? `<div style="position: absolute; ${thumbOrnamentStyle} background-image: url('${th.sticker}'); background-size: contain; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
+                    <span style="font-size: 13.5px; font-weight: 600; color: #fff;">${name}</span>
+                  </div>
+                  <div style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
+                    <span style="font-size: 12px; color: #a1a1aa;">${th.concept || ''}</span>
+                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+
         <div style="border: 1px solid ${mainTheme.borderColor}; background: ${mainTheme.cardBg || 'rgba(22, 16, 14, 0.72)'}; border-radius: 12px; padding: 14px 20px; margin-bottom: 24px; display: flex; flex-direction: column; gap: 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
             <div>
@@ -2292,7 +2368,7 @@
           </div>
         </div>
 
-        <div style="margin-bottom: 28px;">
+        <div style="margin-bottom: 24px;">
           <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">User Chat Bubble</div>
           <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Mix and match bubble frame & ornament independently from the active wallpaper.</div>
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
@@ -2322,7 +2398,7 @@
           </div>
         </div>
 
-        <div style="margin-bottom: 28px;">
+        <div>
           <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">Composer Style</div>
           <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Customize the chat input frame without affecting keyboard shortcuts or attachments.</div>
           <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
@@ -2349,35 +2425,6 @@
                       <div style="font-size: 13.5px; font-weight: 500; color: #e4e4e7;">${item.label}</div>
                       <div style="font-size: 11.5px; color: #a1a1aa;">${item.desc}</div>
                     </div>
-                    <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        </div>
-
-        <div>
-          <div style="font-size: 15px; font-weight: 600; color: #ffffff; margin-bottom: 4px;">Theme Presets (${THEME_KEYS.length})</div>
-          <div style="font-size: 12.5px; color: #a1a1aa; margin-bottom: 14px;">Complete backdrop, palette, unified L-glass, and matching ornaments.</div>
-          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
-            ${THEME_KEYS.map(name => {
-              const th = THEMES[name];
-              const isSelected = name === st.themeName;
-              const thumbBg = th.wallpaper
-                ? `linear-gradient(180deg, rgba(0,0,0,0.15), rgba(14,12,12,0.85)), url('${th.wallpaper}')`
-                : (th.pureBg || th.bg);
-              const thumbOrnamentStyle = th.isOrnament
-                ? 'right: 10px; bottom: 8px; width: 76px; height: 24px; background-position: center;'
-                : 'right: 12px; bottom: 4px; width: 42px; height: 38px; background-position: bottom center;';
-              return `
-                <div class="agy-preset-card" data-name="${name}" style="border-radius: 12px; border: ${isSelected ? '1.5px solid #f4f4f5' : '1px solid rgba(255, 255, 255, 0.12)'}; background: rgba(14, 12, 12, 0.82); overflow: hidden; cursor: pointer; display: flex; flex-direction: column; transition: border-color 0.15s ease;">
-                  <div style="height: 68px; width: 100%; background-image: ${thumbBg}; background-size: cover; background-position: ${th.bgPosition || 'center'}; position: relative; display: flex; align-items: flex-end; padding: 8px 14px;">
-                    ${th.sticker ? `<div style="position: absolute; ${thumbOrnamentStyle} background-image: url('${th.sticker}'); background-size: contain; background-repeat: no-repeat; pointer-events: none;"></div>` : ''}
-                    <span style="font-size: 13.5px; font-weight: 600; color: #fff;">${name}</span>
-                  </div>
-                  <div style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-                    <span style="font-size: 12px; color: #a1a1aa;">${th.concept || ''}</span>
                     <div class="agy-card-check-slot">${isSelected ? CHECK_SVG : ''}</div>
                   </div>
                 </div>
@@ -3523,6 +3570,37 @@
       return;
     }
 
+    const btn = document.createElement('button');
+    btn.id = 'agy-custom-theme-sidebar-btn';
+    btn.type = 'button';
+    btn.className = 'agy-button agy-button-custom w-full inline-flex items-center gap-2.5 px-2.5 h-8 text-sm font-medium text-muted-foreground hover:text-foreground rounded-lg transition-colors cursor-pointer select-none';
+    btn.style.cssText = 'text-align: left;';
+    btn.innerHTML = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+      <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Custom theme</span>
+    `;
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
+    });
+
+    // Antigravity v2.43+: primary sidebar navigation container with Plugins / Automations / New Conversation
+    const navItems = document.querySelector('[data-testid="sidebar-navigation-items"]');
+    if (navItems) {
+      const pluginsAnchor = navItems.querySelector('[data-testid="plugins-button"]');
+      let insertAfter = pluginsAnchor;
+      while (insertAfter && insertAfter.parentElement && insertAfter.parentElement !== navItems) {
+        insertAfter = insertAfter.parentElement;
+      }
+      if (insertAfter && insertAfter.parentNode === navItems) {
+        navItems.insertBefore(btn, insertAfter.nextSibling);
+      } else {
+        navItems.appendChild(btn);
+      }
+      return;
+    }
+
+    // Legacy Antigravity fallback: insert after "Customizations" row
     const splitLeft = document.querySelector('[data-testid="sidebar-split"]')?.firstElementChild;
     const candidates = [splitLeft, ...Array.from(document.querySelectorAll('.bg-sidebar'))].filter(Boolean);
     let customSpan = null;
@@ -3535,23 +3613,7 @@
 
     const row = customSpan.closest('a, button, div[role="button"], .group\\/headerbtn') || customSpan.parentElement;
     if (!row || !row.parentNode) return;
-
-    const btn = document.createElement('button');
-    btn.id = 'agy-custom-theme-sidebar-btn';
-    btn.type = 'button';
-    btn.className = 'w-full flex items-center gap-2.5 px-3 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground rounded-lg transition-colors cursor-pointer select-none';
-    btn.style.cssText = 'text-align: left;';
-    btn.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
-      <span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Custom theme</span>
-    `;
-
     row.parentNode.insertBefore(btn, row.nextSibling);
-
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
-    });
   }
 
   function injectSettingsModalButton() {
@@ -3664,7 +3726,88 @@
       }
     }
     delete shell.dataset.agySideGlass;
+    if (typeof updateGlassHud === 'function') updateGlassHud();
   }
+
+  function updateGlassHud() {
+    const hud = document.getElementById('agy-glass-hud');
+    if (!hud || hud.style.display === 'none') return;
+    const st = getState();
+    const activeTh = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+    const shell = document.querySelector('.agy-shell');
+    const holeOn = Boolean(shell && shell.dataset.agyHoleActive === '1');
+    const sideGlassOn = Boolean(shell && shell.dataset.agySideGlass === '1');
+    const liveOn = Boolean(st.wpEnabled && st.liveWp && st.liveWp.id);
+    const metaEl = hud.querySelector('#agy-hud-meta');
+    if (metaEl) {
+      metaEl.textContent = `${st.themeName} • ${liveOn ? 'Live WE' : (st.wpEnabled ? 'Static' : 'Off')} • Dim ${st.dimming}% • Blur ${st.glassBlur}px`;
+    }
+    const holeBadge = hud.querySelector('#agy-hud-hole');
+    if (holeBadge) {
+      holeBadge.textContent = holeOn ? 'Browser Hole: EvenOdd Active' : (sideGlassOn ? 'Split Panel: Glass Active' : 'Layout: Full Shell');
+      holeBadge.style.color = holeOn ? '#4ade80' : (sideGlassOn ? '#38bdf8' : '#94a3b8');
+    }
+    hud.style.borderColor = activeTh.borderColor || 'rgba(56, 189, 248, 0.35)';
+    const toggleBtn = hud.querySelector('#agy-hud-toggle-wp');
+    if (toggleBtn) toggleBtn.textContent = st.wpEnabled ? 'Hide BG' : 'Show BG';
+  }
+
+  function toggleGlassHud(forceState) {
+    let hud = document.getElementById('agy-glass-hud');
+    if (!hud) {
+      const st = getState();
+      const activeTh = THEMES[st.themeName] || THEMES[DEFAULT_THEME_KEY] || {};
+      hud = document.createElement('div');
+      hud.id = 'agy-glass-hud';
+      hud.setAttribute('role', 'region');
+      hud.setAttribute('aria-label', 'Antigravity WE-Sync Quick HUD');
+      hud.style.cssText = `position:fixed;right:18px;top:54px;z-index:99990;display:none;flex-direction:column;gap:8px;min-width:290px;max-width:360px;padding:11px 14px;border-radius:12px;background:rgba(7,12,24,0.94);border:1px solid ${activeTh.borderColor || 'rgba(56,189,248,0.35)'};box-shadow:0 12px 32px rgba(0,0,0,0.65);color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;backdrop-filter:none;`;
+      hud.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="width:7px;height:7px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px rgba(56,189,248,0.8);"></span>
+            <span style="font-size:12.5px;font-weight:700;letter-spacing:0.01em;">WE-Sync Glass HUD</span>
+            <span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.08);color:#cbd5e1;">Alt+G</span>
+          </div>
+          <button id="agy-hud-close" type="button" aria-label="Close HUD" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);color:#cbd5e1;width:22px;height:22px;border-radius:6px;cursor:pointer;font-size:12px;line-height:1;">✕</button>
+        </div>
+        <div id="agy-hud-meta" style="font-size:11.5px;color:#cbd5e1;"></div>
+        <div id="agy-hud-hole" style="font-size:11px;font-weight:600;color:#94a3b8;"></div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:2px;">
+          <button id="agy-hud-dim-down" type="button" style="padding:4px 8px;border-radius:7px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.07);color:#f8fafc;font-size:11.5px;cursor:pointer;">Dim -</button>
+          <button id="agy-hud-dim-up" type="button" style="padding:4px 8px;border-radius:7px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.07);color:#f8fafc;font-size:11.5px;cursor:pointer;">Dim +</button>
+          <button id="agy-hud-toggle-wp" type="button" style="padding:4px 8px;border-radius:7px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.07);color:#f8fafc;font-size:11.5px;cursor:pointer;">Hide BG</button>
+          <button id="agy-hud-open-studio" type="button" style="padding:4px 9px;border-radius:7px;border:1px solid rgba(251,191,36,0.45);background:rgba(251,191,36,0.16);color:#fef3c7;font-size:11.5px;font-weight:600;cursor:pointer;margin-left:auto;">Studio</button>
+        </div>
+      `;
+      document.body.appendChild(hud);
+      hud.querySelector('#agy-hud-close').addEventListener('click', () => toggleGlassHud(false));
+      hud.querySelector('#agy-hud-dim-down').addEventListener('click', () => {
+        const cur = getState();
+        applyTheme({ dimming: Math.max(15, cur.dimming - 5) });
+      });
+      hud.querySelector('#agy-hud-dim-up').addEventListener('click', () => {
+        const cur = getState();
+        applyTheme({ dimming: Math.min(92, cur.dimming + 5) });
+      });
+      hud.querySelector('#agy-hud-toggle-wp').addEventListener('click', () => {
+        const cur = getState();
+        applyTheme({ wpEnabled: !cur.wpEnabled });
+      });
+      hud.querySelector('#agy-hud-open-studio').addEventListener('click', () => {
+        toggleGlassHud(false);
+        window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
+      });
+    }
+    const nextOpen = typeof forceState === 'boolean' ? forceState : (hud.style.display === 'none');
+    hud.style.display = nextOpen ? 'flex' : 'none';
+    if (nextOpen) {
+      syncShellMetrics();
+      updateGlassHud();
+    }
+    return nextOpen;
+  }
+  window.__ANTIGRAVITY_TOGGLE_HUD__ = toggleGlassHud;
 
   function hookShellMetrics() {
     const shell = document.querySelector('.agy-shell');
@@ -3739,6 +3882,12 @@
       const bd = document.getElementById('agy-custom-theme-modal-backdrop');
       if (bd && bd.style.display !== 'none') bd.style.display = 'none';
       else window.__ANTIGRAVITY_OPEN_THEME_MODAL__();
+    } else if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && String(e.key).toLowerCase() === 'g') {
+      e.preventDefault();
+      toggleGlassHud();
+    } else if (e.key === 'Escape') {
+      const hud = document.getElementById('agy-glass-hud');
+      if (hud && hud.style.display !== 'none') toggleGlassHud(false);
     }
   }, { signal: window.__AGY_SCROLL_AC__.signal });
   window.addEventListener('load', () => scheduleTitleBarSync(), { signal: window.__AGY_SCROLL_AC__.signal });
@@ -3774,6 +3923,8 @@
   const staleBackdrop = document.getElementById('agy-custom-theme-modal-backdrop');
   const wasModalOpen = Boolean(staleBackdrop && staleBackdrop.style.display !== 'none');
   if (staleBackdrop) staleBackdrop.remove();
+  const staleHud = document.getElementById('agy-glass-hud');
+  if (staleHud) staleHud.remove();
   const staleSidebarBtn = document.getElementById('agy-custom-theme-sidebar-btn');
   if (staleSidebarBtn) staleSidebarBtn.remove();
   const staleSettingsBtn = document.getElementById('agy-custom-theme-settings-btn');

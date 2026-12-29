@@ -14,6 +14,24 @@ $BuildPy = Join-Path $RepoRoot 'scripts\build_payload.py'
 $PidFile = Join-Path $RepoRoot 'daemon.pid'
 $VbsPath = Join-Path $RepoRoot 'silent-start.vbs'
 $TargetsFile = Join-Path $RepoRoot '.install-targets.json'
+$StateDir = if ($env:AGY_STATE_DIR) { $env:AGY_STATE_DIR } else { Join-Path $env:APPDATA 'antigravity-we-sync' }
+New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+
+# Migrate legacy theme_config.json into external persistent state directory (outside Antigravity install dir)
+$ExtConfigPath = Join-Path $StateDir 'theme_config.json'
+if (-not (Test-Path $ExtConfigPath)) {
+    $LegacyConfigCandidates = @(
+        (Join-Path $RepoRoot 'theme_config.json'),
+        (Join-Path $env:USERPROFILE '.gemini\config\skills\antigravity-custom-theme\theme_config.json')
+    )
+    foreach ($Cand in $LegacyConfigCandidates) {
+        if (Test-Path $Cand) {
+            Copy-Item -LiteralPath $Cand -Destination $ExtConfigPath -Force -ErrorAction SilentlyContinue
+            Write-Host "[install-win] Persisted theme_config.json to external state dir: $ExtConfigPath"
+            break
+        }
+    }
+}
 
 if ([string]::IsNullOrWhiteSpace($Target)) {
     if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
@@ -72,8 +90,12 @@ if (Test-Path $PidFile) {
     $OldPid = 0
     if ([int]::TryParse(($OldPidText -as [string]), [ref]$OldPid) -and $OldPid -gt 0) {
         $ExistingProc = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
-        if ($ExistingProc -and $ExistingProc.ProcessName -eq 'node') {
-            Write-Host "[install-win] Stopping existing daemon (PID $OldPid)..."
+        $ExistingCmd = ''
+        try {
+            $ExistingCmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$OldPid" -ErrorAction SilentlyContinue).CommandLine
+        } catch {}
+        if ($ExistingProc -and ($ExistingProc.ProcessName -eq 'node' -or ($ExistingCmd -match 'theme_daemon'))) {
+            Write-Host "[install-win] Stopping existing daemon (PID $OldPid, $($ExistingProc.ProcessName))..."
             Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 350
         }
@@ -147,6 +169,25 @@ if (-not $NoStartup) {
                     }
                 } catch {}
             }
+        }
+        # Run daemon --heal-only to baseline Antigravity binary version/path into %APPDATA%\antigravity-we-sync\update_state.json
+        try {
+            & $NodeExe $DaemonJs --heal-only | Out-Null
+            Write-Host "[install-win] Recorded Antigravity install baseline in $StateDir\update_state.json"
+        } catch {
+            Write-Warning "[install-win] Auto-heal baseline skipped: $($_.Exception.Message)"
+        }
+
+        # Register 0-RAM logon auto-healer task (detects post-update Antigravity path/version changes and re-registers sidecar/shortcuts)
+        try {
+            $HealTaskName = 'AntigravityThemeAutoHeal'
+            $HealAction = New-ScheduledTaskAction -Execute $NodeExe -Argument "`"$DaemonJs`" --heal-only" -WorkingDirectory $RepoRoot
+            $HealTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+            $HealSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName $HealTaskName -Action $HealAction -Trigger $HealTrigger -Settings $HealSettings -Force | Out-Null
+            Write-Host "[install-win] Registered post-update auto-heal task: $HealTaskName"
+        } catch {
+            Write-Warning "[install-win] Auto-heal Scheduled Task registration skipped: $($_.Exception.Message)"
         }
     }
 

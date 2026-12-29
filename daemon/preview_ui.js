@@ -94,11 +94,17 @@ function renderPreviewHtml() {
       padding: 24px; text-align: center; color: var(--muted); font-size: 13px;
       border: 1px dashed rgba(255,255,255,0.16); border-radius: 11px;
     }
-    .manifest-box {
-      margin: 0; padding: 12px; border-radius: 10px; background: #050811; border: 1px solid var(--border);
-      font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap; display: none;
+    .manifest-wrap {
+      display: none; flex-direction: column; gap: 8px; padding: 12px; border-radius: 10px;
+      background: #050811; border: 1px solid var(--border);
     }
-    .manifest-box.visible { display: block; }
+    .manifest-wrap.visible { display: flex; }
+    .manifest-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .manifest-title { font-size: 12px; font-weight: 700; color: var(--secondary); }
+    .manifest-box {
+      margin: 0; font-family: Consolas, monospace; font-size: 12px; color: #cbd5e1; white-space: pre-wrap;
+      max-height: 260px; overflow-y: auto;
+    }
   </style>
 </head>
 <body>
@@ -135,7 +141,13 @@ function renderPreviewHtml() {
         <button type="button" class="filter-btn" data-filter="video">Video</button>
         <button type="button" class="filter-btn" data-filter="web">Web</button>
       </div>
-      <pre class="manifest-box" id="manifestBox" aria-live="polite"></pre>
+      <div class="manifest-wrap" id="manifestWrap" aria-live="polite">
+        <div class="manifest-head">
+          <span class="manifest-title" id="manifestTitle">Scene Manifest</span>
+          <button type="button" id="btnCloseManifest" aria-label="Close Scene Manifest">✕ Close</button>
+        </div>
+        <pre class="manifest-box" id="manifestBox"></pre>
+      </div>
       <div class="catalog-grid" id="catalogGrid"></div>
     </section>
   </main>
@@ -152,7 +164,15 @@ function renderPreviewHtml() {
       const catalogGrid = document.getElementById("catalogGrid");
       const catalogCount = document.getElementById("catalogCount");
       const searchInput = document.getElementById("searchInput");
+      const manifestWrap = document.getElementById("manifestWrap");
+      const manifestTitle = document.getElementById("manifestTitle");
       const manifestBox = document.getElementById("manifestBox");
+      const btnCloseManifest = document.getElementById("btnCloseManifest");
+      if (btnCloseManifest) {
+        btnCloseManifest.addEventListener("click", function () {
+          manifestWrap.className = "manifest-wrap";
+        });
+      }
 
       function renderThemes(themes) {
         themesGrid.textContent = "";
@@ -184,12 +204,13 @@ function renderPreviewHtml() {
       }
 
       async function inspectManifest(item) {
-        manifestBox.className = "manifest-box visible";
-        manifestBox.textContent = "Inspecting scene manifest for " + item.title + " (" + item.id + ")...";
+        manifestWrap.className = "manifest-wrap visible";
+        manifestTitle.textContent = "Scene Manifest [" + item.id + " — " + item.title + "]";
+        manifestBox.textContent = "Inspecting scene manifest...";
         try {
           const res = await fetch("/api/we/scene-manifest?id=" + encodeURIComponent(item.id), { cache: "no-store" });
           const data = await res.json();
-          manifestBox.textContent = "Scene Manifest [" + item.id + " - " + item.title + "]\\n" + JSON.stringify(data, null, 2);
+          manifestBox.textContent = JSON.stringify(data, null, 2);
         } catch (err) {
           manifestBox.textContent = "Failed to inspect manifest: " + err.message;
         }
@@ -267,6 +288,7 @@ function renderPreviewHtml() {
             const btn = document.createElement("button");
             btn.type = "button";
             btn.textContent = "Inspect PKG Manifest";
+            btn.setAttribute("aria-label", "Inspect PKG Manifest for " + item.title);
             btn.addEventListener("click", function () { inspectManifest(item); });
             body.appendChild(btn);
           }
@@ -307,7 +329,7 @@ function renderPreviewHtml() {
         });
       });
       document.getElementById("btnRefresh").addEventListener("click", function () {
-        manifestBox.className = "manifest-box";
+        manifestWrap.className = "manifest-wrap";
         loadAll(true);
       });
 

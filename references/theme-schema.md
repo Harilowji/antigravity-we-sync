@@ -57,9 +57,15 @@ When compiling `dist/theme_payload.js`:
 - Raster images (`.png`, `.jpg`, `.jpeg`, `.webp`) are resized down to max `2560px` (`256px` for `userAvatar`/`agentAvatar`) and converted to WebP (`quality=88`) when Pillow is installed, keeping payload size ~200–600 KB.
 - Leave `wallpaper` as `""` and supply `pureBg` for zero-image gradient presets (e.g. `Midnight Obsidian`).
 
-## Antigravity UI Targets Handled by `engine/core.js`
+## Antigravity UI Targets Handled by `engine/core.js` (v2.43+)
 
-- **Root Shell:** `.agy-shell` receives wallpaper/pureBg framing with `data-agy-hole-active="1"` + `clip-path: polygon(evenodd, ...)` whenever Antigravity opens the split embedded browser (`body[data-has-browser-hole="true"]`).
-- **Pre-baked Glass:** Offscreen canvas generates blurred sidebar/header strips only when theme/wallpaper/dimensions change, avoiding per-frame `backdrop-filter: blur(...)` scroll jank.
-- **Composer Top Strip Pills:** `[data-testid="project-selector-trigger"]`, `[aria-label="Select Environment"]`, `[data-testid="branch-pill-trigger"]` are given translucent dark badges for contrast over bright wallpapers.
-- **Settings Entry & Persistence:** Sidebar trigger `#agy-custom-theme-sidebar-btn` opens the live customizer modal; choices persist across restarts via CDP binding `agySaveThemeConfig` -> `theme_config.json`.
+- **Root Shell & Split Layout:** `.agy-shell`, `[data-testid="sidebar-split"]`, `[data-testid="aux-pane-split"]`, and `[class*="@container/titlebar"]` receive wallpaper/pureBg framing with `data-agy-hole-active="1"` + `clip-path: polygon(evenodd, ...)` whenever Antigravity opens the split embedded browser (`body[data-has-browser-hole="true"]`).
+- **Pre-baked Glass:** Offscreen canvas generates blurred sidebar/header strips only when theme/wallpaper/dimensions change (`syncPrebakedGlass`), avoiding per-frame `backdrop-filter: blur(...)` scroll jank.
+- **Composer, Top Strip Pills & Native Seasonal Overlays:**
+  - `.surface-composer` wraps `.surface-composer-card` and (on Welcome screen) the top selector strip (`[data-testid="location-selector-trigger"]`, `[data-testid="project-selector-trigger"]`, `[data-testid="branch-pill-trigger"]`, legacy `[aria-label="Select Environment"]`). When top pills are present, `.surface-composer` switches to translucent Dark Glass (`:has(...)`) so pills remain high-contrast without gradient flood.
+  - When Antigravity's native winter snow effect (`[data-testid="holiday-snow-overlay"]` / `[data-testid="holiday-frost-overlay"]`) is active, `.surface-composer:has([data-testid="holiday-snow-overlay"])::before` automatically suppresses overlapping SVG ornaments and keeps `[data-testid="holiday-frost-dismiss-button"]` styled and clickable.
+- **Markdown Table Scrollbars:** `[data-testid="agent-response"] .md-table-host > div.overflow-x-auto` (alongside legacy `.md-table-scroll`) preserves visible horizontal scrollbars on wide tables.
+- **Settings Entry, Quick HUD & External Persistence:**
+  - Sidebar trigger `#agy-custom-theme-sidebar-btn` injects into `[data-testid="sidebar-navigation-items"]` after `[data-testid="plugins-button"]` (with legacy `Customizations` fallback) and opens **Custom Theme Studio** (`Alt + Shift + T`).
+  - Quick Glass & Cutout HUD (`#agy-glass-hud`) toggles via **`Alt + G`** (zero live blur) for instant Dim +/-, Backdrop toggle, and Split-Browser Hole status.
+  - Preferences persist outside Antigravity's install directory (`%APPDATA%\antigravity-we-sync\theme_config.json` on Windows, `~/.config/antigravity-we-sync/theme_config.json` on Linux, `~/Library/Application Support/antigravity-we-sync/theme_config.json` on macOS; overridable via `AGY_STATE_DIR` / `AGY_CONFIG_PATH`) via CDP binding `agySaveThemeConfig`.

@@ -9,6 +9,8 @@ launch-codex.vbs
 .install-targets.json
 .agy_slot_state.json
 .codex_media_cache/
+dom_snapshot_diff.json
+update_state.json
 
 # OS / Python / Node junk
 __pycache__/

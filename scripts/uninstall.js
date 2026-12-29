@@ -12,11 +12,78 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync, execSync } = require('child_process');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PID_FILE = path.join(ROOT_DIR, 'daemon.pid');
 const VBS_FILE = path.join(ROOT_DIR, 'silent-start.vbs');
+const WINDOWS_SCHEDULED_TASKS = ['AntigravityCodexCustomTheme', 'AntigravityThemeAutoHeal'];
+
+function resolveStateDir() {
+    if (process.env.AGY_STATE_DIR) {
+        return path.resolve(process.env.AGY_STATE_DIR);
+    }
+    const home = os.homedir();
+    if (process.platform === 'win32') {
+        const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+        return path.join(appData, 'antigravity-we-sync');
+    }
+    if (process.platform === 'darwin') {
+        return path.join(home, 'Library', 'Application Support', 'antigravity-we-sync');
+    }
+    const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+    return path.join(xdg, 'antigravity-we-sync');
+}
+
+function removeWindowsScheduledTasks(opts = {}) {
+    const platform = opts.platform || process.platform;
+    if (platform !== 'win32') return [];
+    const runner = opts.execTaskDelete || ((taskName) => {
+        execFileSync('schtasks', ['/Delete', '/TN', taskName, '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+        });
+    });
+    const removed = [];
+    for (const taskName of WINDOWS_SCHEDULED_TASKS) {
+        try {
+            runner(taskName);
+            removed.push(taskName);
+            if (!opts.quiet) {
+                console.log(`[uninstall] Removed Scheduled Task: ${taskName}`);
+            }
+        } catch (_) {
+            // Safe no-op when task is absent
+        }
+    }
+    return removed;
+}
+
+function handleExternalState(opts = {}) {
+    const purgeState = Boolean(opts.purgeState);
+    const stateDir = opts.stateDir || resolveStateDir();
+    if (!fs.existsSync(stateDir)) {
+        return { existed: false, purged: false, stateDir };
+    }
+    if (!purgeState) {
+        if (!opts.quiet) {
+            console.log(`[uninstall] Preserved external theme state at: ${stateDir} (pass --purge-state to remove)`);
+        }
+        return { existed: true, purged: false, stateDir };
+    }
+    try {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+        if (!opts.quiet) {
+            console.log(`[uninstall] Purged external theme state: ${stateDir}`);
+        }
+        return { existed: true, purged: true, stateDir };
+    } catch (err) {
+        if (!opts.quiet) {
+            console.log(`[uninstall] Failed to purge external state (${err.message}).`);
+        }
+        return { existed: true, purged: false, stateDir, error: err.message };
+    }
+}
 
 function resolvePortFile() {
     if (process.env.AGY_PORT_FILE) return process.env.AGY_PORT_FILE;
@@ -49,7 +116,7 @@ function stopDaemon() {
         console.log('[uninstall] No active daemon.pid found.');
         return;
     }
-    const pid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
+    const pid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim().split(/\r?\n/)[0] || '', 10);
     if (pid) {
         try {
             process.kill(pid, 'SIGTERM');
@@ -81,10 +148,7 @@ function removeAutoStart() {
                 console.log(`[uninstall] Removed Windows Startup shortcut: ${lnk}`);
             }
         }
-        try {
-            execSync('schtasks /Delete /TN AntigravityCodexCustomTheme /F', { stdio: 'ignore' });
-            console.log('[uninstall] Removed Scheduled Task: AntigravityCodexCustomTheme');
-        } catch (_) {}
+        removeWindowsScheduledTasks();
         const targetsFile = path.join(ROOT_DIR, '.install-targets.json');
         if (fs.existsSync(targetsFile)) {
             fs.unlinkSync(targetsFile);
@@ -216,10 +280,21 @@ async function clearOpenPages() {
 }
 
 async function main() {
+    const purgeState = process.argv.includes('--purge-state');
     removeAutoStart();
     stopDaemon();
     await clearOpenPages();
+    handleExternalState({ purgeState });
     console.log('[uninstall] Done. Antigravity theme removed.');
 }
 
-main();
+if (require.main === module) {
+    main();
+}
+
+module.exports = {
+    WINDOWS_SCHEDULED_TASKS,
+    resolveStateDir,
+    removeWindowsScheduledTasks,
+    handleExternalState,
+};

@@ -30,3 +30,16 @@ Branch: `agy-auto-upgrade`
 ## Verification Plan
 - Run `node --test tests/daemon.test.mjs`, `node --check` on all JS files, and `python -m py_compile` on all Python scripts (`0` failures).
 - Start the media server in strict isolated preview mode (`AGY_PREVIEW_ONLY=1`, `AGY_MEDIA_PORT=19222`, mock workshop folder under `D:\Temp\agy-sweep\agy-we-mock` with sample PNG/project.json/scene.pkg — NEVER touching live WE slots or Antigravity CDP!), open `http://127.0.0.1:19222/` in an isolated Chrome window, drive real-screen `/computer-use` interactions (filter tabs, search input, manifest inspector modal/panel, Refresh Catalog, narrow resize), inspect screenshots & DevTools Console (`0` errors).
+
+---
+
+### P3 — Post-Update Resilience & 0-Quota Local Auto-Heal (2026-12-29, Antigravity v2.43.1)
+7. **Externalized Persistent Theme State (`daemon/theme_daemon.js`, `scripts/install-win.ps1`)**:
+   - Move `theme_config.json`, `codex_theme_config.json`, and `update_state.json` outside both the Antigravity install directory and ephemeral plugin folders into an OS user-data directory (`%APPDATA%\antigravity-we-sync` on Windows, `~/.config/antigravity-we-sync` on Linux, `~/Library/Application Support/antigravity-we-sync` on macOS; overridable via `AGY_STATE_DIR` / `AGY_CONFIG_PATH`), with automatic non-destructive migration from legacy paths.
+8. **Startup & Logon Binary-Change Auto-Healer (`daemon/theme_daemon.js --heal-only`, `scripts/install-win.ps1`)**:
+   - Detect Antigravity binary path & `FileVersion` changes against `update_state.json` and check `~/.gemini/config/plugins/antigravity-custom-theme-plugin/{plugin.json,sidecars/theme-engine/sidecar.json}` integrity on startup (and via `AntigravityThemeAutoHeal` Windows Logon task).
+   - Auto-re-register the native Sidecar manifest and `--remote-debugging-port=0` shortcut flags whenever Antigravity updates or plugin manifests are pruned.
+   - Support clean sidecar PID takeover when Antigravity's bundled `agy-node` sidecar launches while a standalone daemon holds `daemon.pid`, preventing `restart_policy: "always"` restart loops.
+9. **DOM Healthcheck & 0-Quota Local Selector Patch Drafter (`scripts/verify_cdp.js --healthcheck`, `scripts/draft_selector_patch.py`)**:
+   - `node scripts/verify_cdp.js --healthcheck` verifies core v2.43+ selectors, non-zero bounding rects, `--agy-*` CSS variables, seasonal snow overlay coexistence, and zero live blur, emitting compact `dom_snapshot_diff.json` on mismatch.
+   - `python scripts/draft_selector_patch.py` reads `dom_snapshot_diff.json` and calls local LM Studio (`http://localhost:1234/v1`, `qwen/qwen3-14b`, `reasoning_effort: "none"`) to draft a **dry-run** selector micro-patch diff without modifying files or auto-committing.

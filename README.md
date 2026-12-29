@@ -55,7 +55,10 @@
 | **Zero Live Blur (`syncPrebakedGlass`)** | Render sẵn lớp kính mờ của thanh tiêu đề & sidebar vào offscreen canvas thay cho CSS `backdrop-filter: blur(...)` | Cuộn đoạn chat dài không tụt FPS, không nghẽn GPU |
 | **Native Sidecar Lifecycle** | Đăng ký plugin sidecar tại `~/.gemini/config/plugins/antigravity-custom-theme-plugin` kèm CDP watchdog | Mở Antigravity tự bật daemon, tắt app là dọn sạch tiến trình ngầm |
 | **Split-Browser Hole Cutout** | Dùng `ResizeObserver` + `clip-path: polygon(evenodd, ...)` (`data-has-browser-hole`) | Cắt khung trong suốt vừa khít cho Split-Browser bên phải hiển thị sắc nét |
-| **Custom Theme Studio (`Alt + Shift + T`)** | Bảng chỉnh trực quan trong app, lưu cấu hình qua `agySaveThemeConfig` -> `theme_config.json` | Đổi theme, Dim/Blur, Avatar User/AI, Bubble SVG, Composer Style theo thời gian thực |
+| **Custom Theme Studio (`Alt + Shift + T`)** | Bảng chỉnh trực quan trong app, lưu cấu hình ngoài thư mục cài đặt (`%APPDATA%\antigravity-we-sync`) qua `agySaveThemeConfig` | Đổi theme, Dim/Blur, Avatar User/AI, Bubble SVG, Composer Style theo thời gian thực |
+| **Quick Glass HUD (`Alt + G`)** | Thanh HUD gọn nhẹ không `backdrop-filter: blur` hiển thị trạng thái Theme/Live WP/Browser Hole | Bật/tắt nhanh Dim ±5%, Hide BG, mở Studio ngay trong lúc làm việc |
+| **Update-Resilience & Auto-Heal** | Lưu state ngoài app (`%APPDATA%\antigravity-we-sync`), tự dò đổi phiên bản/đường dẫn (`--heal-only`, tác vụ `AntigravityThemeAutoHeal`) | Tự đăng ký lại Sidecar & cờ CDP sau khi Antigravity tự động cập nhật |
+| **0-Quota Maintenance** | `verify_cdp.js --healthcheck` phát hiện lệch DOM -> `dom_snapshot_diff.json`, kèm `draft_selector_patch.py` gọi LM Studio cục bộ (`qwen/qwen3-14b`) | Tự chẩn đoán & phác thảo dry-run selector patch không tốn token Cloud |
 | **Tối ưu tài nguyên & VRAM** | Cache ảnh nền qua biến CSS `--agy-static-wp`, tự giải phóng texture tĩnh ~15 MB khi chạy Video 4K, hỗ trợ `Eco Pause` & `Sound` | Không tốn GPU khi thu nhỏ cửa sổ hoặc mất focus (khi bật `Eco Pause`) |
 
 ---
@@ -88,15 +91,17 @@ python scripts/build_payload.py
   bash scripts/install-unix.sh
   ```
 
-#### 3. Kiểm tra trực tiếp qua CDP
+#### 3. Kiểm tra trực tiếp qua CDP & Healthcheck 0-Quota
 
 ```bash
-node scripts/verify_cdp.js
+node scripts/verify_cdp.js --healthcheck
+# Nếu bản update Antigravity làm lệch selector, sinh dry-run patch cục bộ qua LM Studio:
+python scripts/draft_selector_patch.py --diff dom_snapshot_diff.json
 ```
 
-> **Mở Custom Theme Studio bất kỳ lúc nào:**
-> - Nhấn phím tắt **`Alt + Shift + T`**
-> - Bấm nút **`✨ Custom theme`** ở thanh Sidebar bên trái (ngay dưới `Customizations`)
+> **Mở Custom Theme Studio & Quick HUD bất kỳ lúc nào:**
+> - Nhấn **`Alt + Shift + T`** hoặc bấm **`✨ Custom theme`** ở Sidebar trái (ngay dưới `Plugins`, fallback `Customizations`)
+> - Nhấn **`Alt + G`** để bật/tắt **Quick Glass HUD** (Zero Live Blur — chỉnh nhanh Dim/Hide BG/Studio & xem trạng thái Browser Hole)
 > - Hoặc vào `Settings → Appearance → Open Custom Theme Studio`
 
 ---
@@ -129,10 +134,11 @@ node scripts/verify_cdp.js
 ### Gỡ cài đặt & Khôi phục nguyên trạng
 
 ```bash
-node scripts/uninstall.js
+node scripts/uninstall.js                # Giữ lại cấu hình theme tại %APPDATA%\antigravity-we-sync
+node scripts/uninstall.js --purge-state  # Xóa luôn cấu hình theme đã lưu
 ```
 
-Lệnh này tự động gỡ Sidecar plugin / tác vụ khởi động, tắt `theme_daemon.js` và dọn sạch toàn bộ style/layer đã inject khỏi các cửa sổ đang mở.
+Lệnh này tự động gỡ Sidecar plugin, tác vụ khởi động (`AntigravityThemeAutoHeal` / `AntigravityCodexCustomTheme`), tắt `theme_daemon.js` và dọn sạch toàn bộ style/layer đã inject khỏi các cửa sổ đang mở.
 
 ---
 
@@ -147,7 +153,9 @@ Lệnh này tự động gỡ Sidecar plugin / tác vụ khởi động, tắt `
 - **Zero Live Blur Performance:** Pre-bakes frosted L-glass header and sidebar strips onto an offscreen canvas (`syncPrebakedGlass`) instead of CSS `backdrop-filter: blur(...)`, caches static wallpapers in `--agy-static-wp`, releases static textures when 4K video is active, and uses `ResizeObserver` to avoid layout thrashing.
 - **Full Wallpaper Engine Integration:** Scans Steam Workshop (`431960`) automatically across drives/Registry/`libraryfolders.vdf`, streams Video/Web via an internal HTTP `206 Range` server, and supports Scene wallpapers via `scripts/activate_we_scene.py` and WebGL/particle fallback.
 - **Split-Browser Cutout (`data-has-browser-hole`):** Keeps Antigravity's embedded right-side browser pane sharp and untinted using a dynamic `evenodd` `clip-path`.
-- **In-App Theme Studio (`Alt + Shift + T`):** Adjust Dim/Blur sliders, User/Agent WebP avatars (with size & corner radius), mix-and-match bubble frames/SVG stickers, 4 composer styles, Light/Dark modes, and JSON config Import/Export.
+- **Update-Resilient & Auto-Healing:** Stores user state outside the Antigravity install directory (`%APPDATA%\antigravity-we-sync` on Windows, `~/.config/antigravity-we-sync` on Linux, `~/Library/Application Support/antigravity-we-sync` on macOS). Startup & logon auto-heal (`node daemon/theme_daemon.js --heal-only`, Windows task `AntigravityThemeAutoHeal`) detects Antigravity binary version/path changes and re-registers the native Sidecar & CDP shortcut flags automatically.
+- **Quick Glass HUD (`Alt + G`) & In-App Studio (`Alt + Shift + T`):** Zero-live-blur Quick HUD (`Alt + G`) for instant Dim/Hide BG/Studio toggles and Split-Browser Hole status; full Studio (`Alt + Shift + T`) with Dim/Blur sliders, WebP avatars, bubble ornaments, seasonal winter snow coexistence, and JSON Import/Export.
+- **0-Quota Maintenance:** `node scripts/verify_cdp.js --healthcheck` verifies core selectors, bounding rects, and `--agy-*` variables (emitting `dom_snapshot_diff.json` on mismatch), paired with `python scripts/draft_selector_patch.py` to draft dry-run selector micro-patches via local LM Studio (`http://localhost:1234/v1`, `qwen/qwen3-14b`).
 
 ### Manual Setup
 
@@ -163,14 +171,18 @@ python scripts/build_payload.py
 powershell -ExecutionPolicy Bypass -File scripts/install-win.ps1 -Target both   # Windows (antigravity | codex | both)
 # bash scripts/install-unix.sh                                                  # macOS / Linux
 
-# 4. Verify live injection & zero live blur via CDP
-node scripts/verify_cdp.js
+# 4. Verify live injection, selectors, rects, --agy-* vars & zero live blur via CDP
+node scripts/verify_cdp.js --healthcheck
+
+# Optional: draft a dry-run selector micro-patch locally if an upstream update breaks selectors
+python scripts/draft_selector_patch.py --diff dom_snapshot_diff.json
 ```
 
-To remove completely and restore the default UI:
+To remove completely and restore the default UI (preserves external theme state unless `--purge-state` is passed):
 
 ```bash
 node scripts/uninstall.js
+# node scripts/uninstall.js --purge-state
 ```
 
 ---
@@ -194,15 +206,17 @@ antigravity-we-sync/
 ├── engine/
 │   └── core.js                      # Zero-Live-Blur glass engine, WE live layer & Studio UI
 ├── daemon/
-│   └── theme_daemon.js              # Node >= 22 CDP injector, HTTP 206 media server & watchdog
+│   ├── preview_ui.js                # Read-only Workshop & Theme Inspector web UI
+│   └── theme_daemon.js              # Node >= 22 CDP injector, HTTP 206 media server & auto-healer
 └── scripts/
     ├── activate_we_scene.py         # Wallpaper Engine Scene DX11 window & audio controller
     ├── build_payload.py             # Compiles themes.json + engine/core.js -> dist/theme_payload.js
-    ├── install-win.ps1              # Windows Native Sidecar + Codex shortcut installer
+    ├── draft_selector_patch.py      # 0-quota local LM Studio dry-run selector patch drafter
+    ├── install-win.ps1              # Windows Native Sidecar, auto-heal task & Codex installer
     ├── install-unix.sh              # macOS LaunchAgent / Linux systemd installer
     ├── launch-codex-themed.ps1      # Helper launcher enabling CDP for Codex App
-    ├── uninstall.js                 # Cross-platform cleanup & UI restoration
-    └── verify_cdp.js                # Live CDP diagnostic & assertion check
+    ├── uninstall.js                 # Cross-platform cleanup & UI restoration (--purge-state)
+    └── verify_cdp.js                # Live CDP diagnostic & --healthcheck snapshot verifier
 ```
 
 ---
